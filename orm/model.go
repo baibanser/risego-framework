@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/baibanser/risego-framework/db"
+	"github.com/baibanser/risego-framework/paginate"
 )
 
 // Model 是泛型 ActiveRecord 入口（对应 ThinkPHP 的模型静态调用）。
@@ -260,6 +261,32 @@ func (m *Model[T]) applyWith(rows []*T) error {
 		}
 	}
 	return nil
+}
+
+// Paginate 分页查询（对应 ThinkPHP 的 paginate）。
+//
+//	page, err := orm.Of[User](conn).Where("status", 1).Paginate(cur, 15)
+//	page.WithContext(c.URL.Path, c.URL.Query())
+//	return page.ToMap()   // 或 page.HTML()
+func (m *Model[T]) Paginate(current, size int) (*paginate.Page[*T], error) {
+	if current <= 0 {
+		current = 1
+	}
+	if size <= 0 {
+		size = 15
+	}
+
+	total, err := m.Count()
+	if err != nil {
+		return nil, err
+	}
+
+	items, err := m.Limit(size, (current-1)*size).Select()
+	if err != nil {
+		return nil, err
+	}
+
+	return paginate.New(items, total, current, size), nil
 }
 
 // Count 返回满足条件的行数。

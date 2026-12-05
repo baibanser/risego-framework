@@ -14,6 +14,7 @@ import (
 	"github.com/baibanser/risego-framework/config"
 	"github.com/baibanser/risego-framework/db/pgx"
 	"github.com/baibanser/risego-framework/http/binding"
+	"github.com/baibanser/risego-framework/http/upload"
 	"github.com/baibanser/risego-framework/log"
 )
 
@@ -121,6 +122,11 @@ func (c *Context) Log() *log.Logger {
 		return log.Default()
 	}
 	return c.app.Log()
+}
+
+// File 取上传文件（对应 ThinkPHP 的 $request->file()）。
+func (c *Context) File(field string) (*upload.File, error) {
+	return upload.ParseFrom(c.Request, field, upload.DefaultMaxMemory)
 }
 
 // Bind 把请求参数绑定到结构体（对应 ThinkPHP 的 $request->param() 批量取值）。
