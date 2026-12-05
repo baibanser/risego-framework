@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -31,6 +34,9 @@ type App struct {
 	mw   []Middleware
 	miss Handler
 
+	routes []RouteInfo
+	names  map[string]int
+
 	cfg   *config.Config
 	box   *container.Container
 	log   *log.Logger
@@ -44,8 +50,9 @@ type App struct {
 // New 创建一个应用实例。
 func New() *App {
 	a := &App{
-		tree: radix.New(),
-		box:  container.New(),
+		tree:  radix.New(),
+		box:   container.New(),
+		names: map[string]int{},
 	}
 	a.pool.New = func() any { return &Context{} }
 	a.errs = &defaultErrors{app: a}
@@ -56,19 +63,31 @@ func New() *App {
 func (a *App) Use(mw ...Middleware) { a.mw = append(a.mw, mw...) }
 
 // Get 注册 GET 路由。
-func (a *App) Get(path string, h Handler) { a.tree.Add(http.MethodGet, path, h) }
+func (a *App) Get(path string, h Handler) *Route { return a.add(http.MethodGet, path, h) }
 
 // Post 注册 POST 路由。
-func (a *App) Post(path string, h Handler) { a.tree.Add(http.MethodPost, path, h) }
+func (a *App) Post(path string, h Handler) *Route { return a.add(http.MethodPost, path, h) }
 
 // Put 注册 PUT 路由。
-func (a *App) Put(path string, h Handler) { a.tree.Add(http.MethodPut, path, h) }
+func (a *App) Put(path string, h Handler) *Route { return a.add(http.MethodPut, path, h) }
 
 // Delete 注册 DELETE 路由。
-func (a *App) Delete(path string, h Handler) { a.tree.Add(http.MethodDelete, path, h) }
+func (a *App) Delete(path string, h Handler) *Route { return a.add(http.MethodDelete, path, h) }
+
+// Patch 注册 PATCH 路由。
+func (a *App) Patch(path string, h Handler) *Route { return a.add(http.MethodPatch, path, h) }
 
 // Any 注册不区分方法的路由。
-func (a *App) Any(path string, h Handler) { a.tree.Add("*", path, h) }
+func (a *App) Any(path string, h Handler) *Route { return a.add("*", path, h) }
+
+func (a *App) add(method, path string, h Handler) *Route {
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	a.tree.Add(method, path, h)
+	a.routes = append(a.routes, RouteInfo{Method: method, Path: path})
+	return &Route{app: a, idx: len(a.routes) - 1}
+}
 
 // Miss 注册未命中时的兜底处理器。
 func (a *App) Miss(h Handler) { a.miss = h }
@@ -137,7 +156,14 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	hv, vars, matched := a.tree.Match(r.Method, r.URL.Path)
 	h, _ := hv.(Handler)
+
 	if !matched || h == nil {
+		// 路径存在但方法不对 → 405；路径不存在 → 404
+		if allowed := a.tree.Allowed(r.URL.Path); len(allowed) > 0 {
+			resp := a.methodNotAllowed(r, allowed)
+			_ = resp.WriteTo(w)
+			return
+		}
 		h = a.miss
 		if h == nil {
 			h = func(c *Context) (any, error) {
@@ -265,7 +291,7 @@ func (a *App) Run(addr ...string) error {
 	}
 
 	listen := "0.0.0.0:8000"
-	if len(addr) > 0 {
+	if len(addr) > 0 && addr[0] != "" {
 		listen = addr[0]
 	} else if v := a.Config().String("app.addr"); v != "" {
 		listen = v
@@ -364,4 +390,122 @@ func Default() *App {
 	a := New()
 	current.CompareAndSwap(nil, a)
 	return current.Load()
+}
+
+// ── 路由元数据与 URL 生成 ─────────────────────────────────────────────
+
+// RouteInfo 描述一条已注册的路由（供 route:list 与调试页使用）。
+type RouteInfo struct {
+	Method string
+	Path   string
+	Name   string
+}
+
+// Route 是注册时返回的句柄，用于给路由命名。
+//
+//	app.Get("/user/:id", user.Read).Name("user.read")
+type Route struct {
+	app *App
+	idx int
+}
+
+// Name 给路由命名，之后可用 URL(name, params) 反查地址。
+func (r *Route) Name(name string) *Route {
+	r.app.routes[r.idx].Name = name
+	r.app.names[name] = r.idx
+	return r
+}
+
+// Path 返回路由路径。
+func (r *Route) Path() string { return r.app.routes[r.idx].Path }
+
+// Method 返回路由方法。
+func (r *Route) Method() string { return r.app.routes[r.idx].Method }
+
+// Routes 返回全部已注册路由的快照。
+func (a *App) Routes() []RouteInfo {
+	out := make([]RouteInfo, len(a.routes))
+	copy(out, a.routes)
+	return out
+}
+
+// URL 按命名路由生成地址，未用到的参数自动拼成查询串。
+//
+//	app.Get("/user/:id", h).Name("user.read")
+//	app.URL("user.read", map[string]any{"id": 7, "tab": "info"})
+//	// → /user/7?tab=info
+//
+// 路由名不存在或必填参数缺失时返回空串（调用方自行降级）。
+func (a *App) URL(name string, params ...map[string]any) string {
+	idx, ok := a.names[name]
+	if !ok {
+		return ""
+	}
+
+	def := a.routes[idx]
+	rest := map[string]any{}
+	if len(params) > 0 {
+		for k, v := range params[0] {
+			rest[k] = v
+		}
+	}
+
+	segments := strings.Split(strings.TrimPrefix(def.Path, "/"), "/")
+	var b strings.Builder
+	for i, seg := range segments {
+		if i > 0 {
+			b.WriteByte('/')
+		}
+		if strings.HasPrefix(seg, ":") {
+			key := seg[1:]
+			v, ok := rest[key]
+			if !ok {
+				return ""
+			}
+			b.WriteString(url.PathEscape(fmt.Sprint(v)))
+			delete(rest, key)
+			continue
+		}
+		b.WriteString(seg)
+	}
+
+	out := "/" + b.String()
+	if out == "/" && len(segments) == 1 && segments[0] == "" {
+		out = "/"
+	}
+
+	if len(rest) > 0 {
+		keys := make([]string, 0, len(rest))
+		for k := range rest {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		q := url.Values{}
+		for _, k := range keys {
+			q.Set(k, fmt.Sprint(rest[k]))
+		}
+		out += "?" + q.Encode()
+	}
+	return out
+}
+
+// methodNotAllowed 生成 405 或 OPTIONS 响应。
+func (a *App) methodNotAllowed(r *http.Request, allowed []string) *Response {
+	allow := strings.Join(allowed, ", ")
+
+	if r.Method == http.MethodOptions {
+		return NoContent().SetHeader("Allow", allow)
+	}
+
+	resp := JSON(map[string]any{
+		"code": http.StatusMethodNotAllowed,
+		"msg":  "method not allowed: " + r.Method,
+	}, http.StatusMethodNotAllowed)
+	resp.SetHeader("Allow", allow)
+	return resp
+}
+
+// URL 用默认应用生成命名路由地址。
+func URL(name string, params ...map[string]any) string {
+	return Default().URL(name, params...)
 }

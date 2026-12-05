@@ -1,0 +1,9 @@
+database:
+  host: 127.0.0.1
+  port: 5432
+  database: __APP_NAME__
+  username: postgres
+  password: ""
+  pool:
+    max: 20
+    min: 2

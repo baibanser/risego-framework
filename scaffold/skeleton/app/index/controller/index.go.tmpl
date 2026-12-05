@@ -1,0 +1,24 @@
+package controller
+
+import rise "github.com/baibanser/risego-framework"
+
+// Index 是默认模块的默认控制器。
+type Index struct{}
+
+// NewIndex 创建控制器实例。控制器只放依赖，不放请求状态。
+func NewIndex() *Index { return &Index{} }
+
+// Index 返回一段 JSON——控制器 return 什么，框架就输出什么。
+func (c *Index) Index(ctx *rise.Context) (any, error) {
+	return map[string]any{
+		"app":     ctx.Config().String("app.name"),
+		"env":     ctx.Config().String("app.env", "local"),
+		"status":  "ok",
+		"message": "RiseGo 已经跑起来了",
+	}, nil
+}
+
+// Hello 演示路径参数与纯文本输出。
+func (c *Index) Hello(ctx *rise.Context) (any, error) {
+	return "Hello, " + ctx.Param("name"), nil
+}

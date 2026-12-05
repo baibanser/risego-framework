@@ -1,0 +1,44 @@
+# __APP_NAME__
+
+基于 [RiseGo](https://github.com/baibanser/risego-framework) 的应用。
+
+## 目录
+
+```
+.
+├── main.go                     # 入口
+├── app/                        # 业务代码
+│   └── index/controller/       # 默认模块的控制器
+├── config/                     # 配置（YAML，可用环境变量覆盖）
+├── route/web.go                # 路由注册
+└── runtime/log/                # 运行日志（自动生成）
+```
+
+## 运行
+
+```bash
+rise run              # 默认 127.0.0.1:8000
+rise run :9000        # 指定端口
+rise route:list       # 查看路由
+```
+
+不用 CLI 也可以：
+
+```bash
+go run .
+go run . routes
+```
+
+## 加一个接口
+
+```bash
+rise make:controller index/User
+```
+
+会生成 `app/index/controller/user.go`，并按提示在 `route/web.go` 里加一行注册。
+
+## 配置
+
+- 配置文件：`config/*.yaml`
+- 环境变量覆盖：`APP_DEBUG`、`DATABASE_HOST` 这类大写下划线形式
+- 只覆盖「配置里已存在」的键——拼错变量名不会悄悄新增配置

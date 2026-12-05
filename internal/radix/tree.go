@@ -6,7 +6,10 @@
 // 但对外接口保持不变，替换对上层透明。
 package radix
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 type node struct {
 	static   map[string]*node
@@ -129,4 +132,26 @@ func nextSeg(path string) (seg, rest string) {
 		return path[:i], path[i:]
 	}
 	return path, ""
+}
+
+// Allowed 返回该路径已注册的方法列表，用于区分 405 与 404。
+// 路径不存在时返回 nil。
+func (t *Tree) Allowed(path string) []string {
+	var vars map[string]string
+	n, ok := t.walk(t.root, path, &vars)
+	if !ok {
+		return nil
+	}
+
+	out := make([]string, 0, len(n.handlers))
+	for m := range n.handlers {
+		if m == "*" {
+			return []string{
+				"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS",
+			}
+		}
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
 }

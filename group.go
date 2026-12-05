@@ -37,19 +37,19 @@ func (g *Group) Use(mw ...Middleware) *Group {
 func (g *Group) Middleware(mw ...Middleware) *Group { return g.Use(mw...) }
 
 // Get 在分组内注册 GET 路由。
-func (g *Group) Get(path string, h Handler) { g.add(http.MethodGet, path, h) }
+func (g *Group) Get(path string, h Handler) *Route { return g.add(http.MethodGet, path, h) }
 
 // Post 在分组内注册 POST 路由。
-func (g *Group) Post(path string, h Handler) { g.add(http.MethodPost, path, h) }
+func (g *Group) Post(path string, h Handler) *Route { return g.add(http.MethodPost, path, h) }
 
 // Put 在分组内注册 PUT 路由。
-func (g *Group) Put(path string, h Handler) { g.add(http.MethodPut, path, h) }
+func (g *Group) Put(path string, h Handler) *Route { return g.add(http.MethodPut, path, h) }
 
 // Delete 在分组内注册 DELETE 路由。
-func (g *Group) Delete(path string, h Handler) { g.add(http.MethodDelete, path, h) }
+func (g *Group) Delete(path string, h Handler) *Route { return g.add(http.MethodDelete, path, h) }
 
 // Any 在分组内注册不区分方法的路由。
-func (g *Group) Any(path string, h Handler) { g.add("*", path, h) }
+func (g *Group) Any(path string, h Handler) *Route { return g.add("*", path, h) }
 
 // Group 在分组内再嵌套一层分组，中间件会叠加。
 func (g *Group) Group(prefix string, fn func(*Group)) *Group {
@@ -60,11 +60,11 @@ func (g *Group) Group(prefix string, fn func(*Group)) *Group {
 	return child
 }
 
-func (g *Group) add(method, path string, h Handler) {
+func (g *Group) add(method, path string, h Handler) *Route {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	g.app.tree.Add(method, g.prefix+path, wrapHandler(h, g.mw))
+	return g.app.add(method, g.prefix+path, wrapHandler(h, g.mw))
 }
 
 // wrapHandler 把中间件链包进 handler。

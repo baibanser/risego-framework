@@ -1,0 +1,48 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"text/tabwriter"
+
+	rise "github.com/baibanser/risego-framework"
+	"github.com/baibanser/risego-framework/exception"
+
+	"__MODULE__/route"
+)
+
+func main() {
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(".")); err != nil {
+		log.Fatal(err)
+	}
+	defer app.Close()
+
+	app.SetErrorRenderer(&exception.Renderer{Debug: app.IsDebug()})
+
+	route.Register(app)
+
+	// rise route:list / go run . routes
+	if len(os.Args) > 1 && os.Args[1] == "routes" {
+		printRoutes(app)
+		return
+	}
+
+	addr := ""
+	if len(os.Args) > 1 {
+		addr = os.Args[1]
+	}
+	if err := app.Run(addr); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func printRoutes(app *rise.App) {
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "METHOD\tPATH\tNAME")
+	for _, r := range app.Routes() {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", r.Method, r.Path, r.Name)
+	}
+	_ = w.Flush()
+}

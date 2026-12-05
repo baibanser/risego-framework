@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/baibanser/risego-framework/config"
+	"github.com/baibanser/risego-framework/http/binding"
 	"github.com/baibanser/risego-framework/log"
 )
 
@@ -110,6 +111,18 @@ func (c *Context) Log() *log.Logger {
 		return log.Default()
 	}
 	return c.app.Log()
+}
+
+// Bind 把请求参数绑定到结构体（对应 ThinkPHP 的 $request->param() 批量取值）。
+//
+//	type CreateUser struct {
+//	    Name string `form:"name"`
+//	    Age  int    `form:"age"`
+//	}
+//	var req CreateUser
+//	if err := c.Bind(&req); err != nil { ... }
+func (c *Context) Bind(dest any) error {
+	return binding.Struct(c.All(), dest)
 }
 
 // SetRouteVars 由路由层调用，注入路径变量。

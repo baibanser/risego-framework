@@ -1,0 +1,18 @@
+package route
+
+import (
+	rise "github.com/baibanser/risego-framework"
+
+	"__MODULE__/app/index/controller"
+)
+
+// Register 注册全部路由。
+//
+// 所有路由都在这里显式声明——没有反射、没有自动扫描。
+// 新增控制器方法后，在这里加一行即可（`rise make:controller` 会提示该写什么）。
+func Register(app *rise.App) {
+	index := controller.NewIndex()
+
+	app.Get("/", index.Index).Name("home")
+	app.Get("/hello/:name", index.Hello).Name("hello")
+}

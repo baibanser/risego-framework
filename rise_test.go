@@ -128,11 +128,15 @@ func TestMethodValueRouting(t *testing.T) {
 	}
 }
 
-// 方法隔离：GET 注册的路由不能被 POST 命中。
+// 方法隔离：GET 注册的路由不能被 POST 执行，且应返回 405 而不是 404。
 func TestMethodIsolation(t *testing.T) {
 	app := newApp()
-	if w := do(app, http.MethodPost, "/user/read"); w.Code != 404 {
-		t.Fatalf("POST 不应命中 GET 路由，实际 %d", w.Code)
+	w := do(app, http.MethodPost, "/user/read")
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST 命中 GET 路由应 405，实际 %d", w.Code)
+	}
+	if !strings.Contains(w.Header().Get("Allow"), "GET") {
+		t.Fatalf("Allow 头缺失: %q", w.Header().Get("Allow"))
 	}
 }
 

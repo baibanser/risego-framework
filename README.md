@@ -2,7 +2,7 @@
 
 > 用 Go 复刻 ThinkPHP 5.1 的心智模型，而不是翻译它的代码。
 
-**状态：M1（运行时内核）已完成。** M0 是 API 形态验证，M1 是配置/容器/日志/错误页/测试基座的落地。
+**状态：M2 已完成。** M0 验证 API 形态，M1 落地运行时内核，M2 补齐路由能力并交付**可运行的脚手架**——现在可以直接 `rise new` 建项目了。
 
 - 运行时：Go 1.27+ / PostgreSQL 18
 - 模块：`github.com/baibanser/risego-framework`
@@ -28,7 +28,40 @@
 
 不复用、不翻译任何 PHP 代码，只对齐 **API 名称、参数顺序、行为语义**。
 
-## 快速开始
+## 快速开始（推荐）
+
+```bash
+# 1. 编译 CLI（或等发版后 go install）
+go build -o rise ./cmd/rise
+
+# 2. 创建应用
+./rise new demo
+
+# 3. 运行
+cd demo && ../rise run
+# → http://127.0.0.1:8000
+```
+
+生成的目录：
+
+```
+demo/
+├── main.go                     # 入口
+├── app/index/controller/       # 控制器
+├── config/app.yaml             # 配置
+├── route/web.go                # 路由注册
+└── runtime/log/                # 日志（自动生成）
+```
+
+常用命令：
+
+```bash
+rise run [addr]                 # 启动（等价 go run .）
+rise route:list                 # 列出路由
+rise make:controller index/User # 生成控制器并打印注册片段
+```
+
+## 手工搭建
 
 ```go
 package main
@@ -98,7 +131,7 @@ func TestPing(t *testing.T) {
 |---|---|---|
 | M0 | 4 个 API 形态 spike | ✅ 完成，3 处设计修订 |
 | M1 | 配置 / 容器 / 日志 / 错误页 / 测试基座 | ✅ 完成 |
-| M2 | 路由 DSL、分组、URL 反查、参数绑定 | 待开始 |
+| M2 | 命名路由 / URL 反查 / 405+OPTIONS / 参数绑定 / **脚手架与 CLI** | ✅ 完成 |
 | M3 | 数据层（pgx + 查询构造器 + 事务） | 待开始 |
 | M4 | ORM（关联、时间戳、软删除、获取器） | 待开始 |
 | M5 | 验证器 / 分页 / 上传 / Session / Cache | 待开始 |
@@ -129,6 +162,9 @@ func TestPing(t *testing.T) {
 │   └── mock/          # 录音式驱动（M3 由 pgx 实现同一接口）
 ├── orm/               # Model[T] + 元数据 + Base
 ├── internal/radix/    # 路由匹配内核
+├── http/binding/      # 参数绑定（类型转换）
+├── scaffold/          # 应用骨架模板（go:embed）
+├── cmd/rise/          # CLI：new / run / route:list / make:controller
 ├── spikes/            # 4 个可运行的形态验证程序
 └── examples/basic/    # 最小可运行应用
 ```
