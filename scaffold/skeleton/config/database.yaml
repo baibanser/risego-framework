@@ -1,7 +1,7 @@
 database:
   host: 127.0.0.1
   port: 5432
-  database: __APP_NAME__
+  database: postgres    # 改成你的库名（先用 postgres 保证 /db/ping 能通）
   username: postgres
   password: ""
   pool:

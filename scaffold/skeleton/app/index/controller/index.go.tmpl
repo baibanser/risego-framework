@@ -18,6 +18,23 @@ func (c *Index) Index(ctx *rise.Context) (any, error) {
 	}, nil
 }
 
+// PingDB 检查数据库连通性，顺带演示如何在控制器里拿到连接。
+func (c *Index) PingDB(ctx *rise.Context) (any, error) {
+	conn, err := ctx.DB()
+	if err != nil {
+		return nil, rise.Abort(503, "数据库不可用: "+err.Error())
+	}
+
+	rows, err := conn.Query(ctx.Context(), "SELECT 1")
+	if err != nil {
+		return nil, rise.Abort(503, err.Error())
+	}
+	defer rows.Close()
+	rows.Next()
+
+	return map[string]any{"database": "ok"}, nil
+}
+
 // Hello 演示路径参数与纯文本输出。
 func (c *Index) Hello(ctx *rise.Context) (any, error) {
 	return "Hello, " + ctx.Param("name"), nil

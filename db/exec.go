@@ -2,10 +2,14 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 )
+
+// ErrRecordNotFound 表示查询未命中记录。
+var ErrRecordNotFound = errors.New("db: record not found")
 
 func (q *Query) ctxOr() context.Context {
 	if q.ctx != nil {
@@ -46,6 +50,28 @@ func (q *Query) Find() (map[string]any, error) {
 	}
 	return set[0], nil
 }
+
+// Value 返回第一行指定字段的值（对应 ThinkPHP 的 value()）。
+func (q *Query) Value(field string) (any, error) {
+	n := q
+	if len(q.fields) == 0 {
+		n = q.Field(field)
+	}
+	row, err := n.Limit(1).Find()
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, ErrRecordNotFound
+	}
+	for _, v := range row {
+		return v, nil
+	}
+	return nil, ErrRecordNotFound
+}
+
+// Select 返回全部行（对应 ThinkPHP 的 select()）。
+func (q *Query) Select() ([]map[string]any, error) { return q.FindAll() }
 
 // FindAll 返回全部行。
 func (q *Query) FindAll() ([]map[string]any, error) {

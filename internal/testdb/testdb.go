@@ -1,0 +1,98 @@
+// Package testdb 为集成测试提供真实 PostgreSQL 连接。
+//
+// 连接参数来自环境变量，默认值对应本地开发环境（root/root@127.0.0.1:5432）。
+// 连不上时调用方应 t.Skip，保证在没有数据库的 CI 上也能跑单元测试。
+package testdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	pgxlib "github.com/jackc/pgx/v5"
+
+	"github.com/baibanser/risego-framework/db/pgx"
+)
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func host() string { return env("RISEGO_PG_HOST", "127.0.0.1") }
+func port() int {
+	var p int
+	_, _ = fmt.Sscanf(env("RISEGO_PG_PORT", "5432"), "%d", &p)
+	if p == 0 {
+		p = 5432
+	}
+	return p
+}
+func user() string     { return env("RISEGO_PG_USER", "root") }
+func password() string { return env("RISEGO_PG_PASSWORD", "root") }
+func dbname() string   { return env("RISEGO_PG_DATABASE", "risego_test") }
+
+// DSNFor 返回指向指定数据库的连接串。
+func DSNFor(db string) string {
+	return pgx.DSN(host(), port(), db, user(), password())
+}
+
+// DSN 返回测试库的连接串。
+func DSN() string { return DSNFor(dbname()) }
+
+// Open 返回测试库连接；数据库不存在时自动创建，连不上则跳过测试。
+func Open(t *testing.T) *pgx.Conn {
+	t.Helper()
+
+	if err := ensureDatabase(t); err != nil {
+		t.Skipf("跳过集成测试：%v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, err := pgx.Open(ctx, DSN())
+	if err != nil {
+		t.Skipf("跳过集成测试：%v", err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+// ensureDatabase 连接 postgres 库并确保测试库存在。
+func ensureDatabase(t *testing.T) error {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	admin, err := pgxlib.Connect(ctx, DSNFor("postgres"))
+	if err != nil {
+		return fmt.Errorf("连接 postgres 失败: %w", err)
+	}
+	defer func() { _ = admin.Close(context.Background()) }()
+
+	var exists bool
+	err = admin.QueryRow(ctx,
+		"SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", dbname()).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("查询数据库是否存在失败: %w", err)
+	}
+	if exists {
+		return nil
+	}
+
+	if _, err := admin.Exec(ctx, `CREATE DATABASE "`+dbname()+`"`); err != nil {
+		var pgErr interface{ SQLState() string }
+		if errors.As(err, &pgErr) && pgErr.SQLState() == "42P04" { // 已存在
+			return nil
+		}
+		return fmt.Errorf("创建数据库失败: %w", err)
+	}
+	return nil
+}

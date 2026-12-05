@@ -17,6 +17,7 @@ import (
 
 	"github.com/baibanser/risego-framework/config"
 	"github.com/baibanser/risego-framework/container"
+	"github.com/baibanser/risego-framework/db/pgx"
 	"github.com/baibanser/risego-framework/internal/radix"
 	"github.com/baibanser/risego-framework/log"
 )
@@ -45,6 +46,10 @@ type App struct {
 
 	booted atomic.Bool
 	pool   sync.Pool
+
+	dbOnce sync.Once
+	dbConn *pgx.Conn
+	dbErr  error
 }
 
 // New 创建一个应用实例。
@@ -132,6 +137,48 @@ func (a *App) SetLogger(l *log.Logger) *App {
 	a.log = l
 	a.box.Set("log", l)
 	return a
+}
+
+// DB 返回数据库连接（首次调用时按配置建立连接池）。
+//
+// 延迟连接：Boot 不碰数据库，服务能在数据库短暂不可用时完成启动，
+// 真正的连接错误在第一次使用数据库时暴露。
+func (a *App) DB() (*pgx.Conn, error) {
+	a.dbOnce.Do(func() {
+		cfg := a.Config()
+		dsn := cfg.String("database.dsn")
+		if dsn == "" {
+			host := cfg.String("database.host", "")
+			if host == "" {
+				a.dbErr = fmt.Errorf("rise: database.host is empty in config/database.yaml")
+				return
+			}
+			dsn = pgx.DSN(
+				host,
+				cfg.Int("database.port", 5432),
+				cfg.String("database.database", ""),
+				cfg.String("database.username", "postgres"),
+				cfg.String("database.password", ""),
+			)
+		}
+
+		opts := pgx.Options{
+			MaxConns:        int32(cfg.Int("database.pool.max", 20)),
+			MinConns:        int32(cfg.Int("database.pool.min", 2)),
+			MaxConnLifetime: cfg.Duration("database.pool.max_lifetime", 0),
+			MaxConnIdleTime: cfg.Duration("database.pool.max_idle_time", 0),
+			SearchPath:      cfg.String("database.schema"),
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		a.dbConn, a.dbErr = pgx.Open(ctx, dsn, opts)
+		if a.dbErr == nil {
+			a.box.Set("db", a.dbConn)
+		}
+	})
+	return a.dbConn, a.dbErr
 }
 
 // IsDebug 报告是否处于调试模式。
@@ -329,8 +376,11 @@ func (a *App) Run(addr ...string) error {
 	return err
 }
 
-// Close 释放资源（日志文件句柄等）。
+// Close 释放资源（数据库连接池、日志文件句柄）。
 func (a *App) Close() error {
+	if a.dbConn != nil {
+		a.dbConn.Close()
+	}
 	if a.log != nil {
 		return a.log.Close()
 	}

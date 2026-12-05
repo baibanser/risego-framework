@@ -2,13 +2,14 @@
 
 > 用 Go 复刻 ThinkPHP 5.1 的心智模型，而不是翻译它的代码。
 
-**状态：M2 已完成。** M0 验证 API 形态，M1 落地运行时内核，M2 补齐路由能力并交付**可运行的脚手架**——现在可以直接 `rise new` 建项目了。
+**状态：M3 已完成。** M0 验证 API 形态，M1 落地运行时内核，M2 交付可运行脚手架，M3 把数据层放到 **真实 PostgreSQL 18** 上跑通。
 
 - 运行时：Go 1.27+ / PostgreSQL 18
 - 模块：`github.com/baibanser/risego-framework`
 - 许可证：Apache-2.0（拟）
 - 上游规划：[`docs/risego-plan-v1.0.md`](../docs/risego-plan-v1.0.md)
 - M0 评审记录：[`docs/m0-review.md`](docs/m0-review.md)
+- M3 数据层验证：[`docs/m3-notes.md`](docs/m3-notes.md)
 
 ---
 
@@ -113,6 +114,20 @@ DATABASE_HOST=127.0.0.1
 
 完整可运行示例：[`examples/basic`](examples/basic)。
 
+## 数据库
+
+```go
+conn, err := ctx.DB()                     // 延迟连接：首次用到才建池
+rows, err := db.Table(conn, "user").Where("status", 1).Select()
+
+users, err := orm.Of[User](conn).Where("status", 1).Select()
+err = conn.Transaction(ctx.Context(), func(tx *pgx.Tx) error {
+	return orm.Of[User](tx).Create(&u)     // 事务内的模型，直接传 tx
+})
+```
+
+已在真实 PostgreSQL 18 上验证：`RETURNING`、`$n` 占位符、嵌套条件、`IN`/`BETWEEN`、`jsonb`、`WhereTime`、事务与 SAVEPOINT、模型 CRUD。
+
 ## 测试
 
 ```go
@@ -132,7 +147,7 @@ func TestPing(t *testing.T) {
 | M0 | 4 个 API 形态 spike | ✅ 完成，3 处设计修订 |
 | M1 | 配置 / 容器 / 日志 / 错误页 / 测试基座 | ✅ 完成 |
 | M2 | 命名路由 / URL 反查 / 405+OPTIONS / 参数绑定 / **脚手架与 CLI** | ✅ 完成 |
-| M3 | 数据层（pgx + 查询构造器 + 事务） | 待开始 |
+| M3 | 数据层（pgx + 查询构造器 + 事务 + 真实 PG 验证） | ✅ 完成 |
 | M4 | ORM（关联、时间戳、软删除、获取器） | 待开始 |
 | M5 | 验证器 / 分页 / 上传 / Session / Cache | 待开始 |
 | M6 | TP 模板语法引擎 | 待开始 |
@@ -163,6 +178,7 @@ func TestPing(t *testing.T) {
 ├── orm/               # Model[T] + 元数据 + Base
 ├── internal/radix/    # 路由匹配内核
 ├── http/binding/      # 参数绑定（类型转换）
+├── db/pgx/            # PostgreSQL 驱动（pgx v5）+ 事务
 ├── scaffold/          # 应用骨架模板（go:embed）
 ├── cmd/rise/          # CLI：new / run / route:list / make:controller
 ├── spikes/            # 4 个可运行的形态验证程序

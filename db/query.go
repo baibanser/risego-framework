@@ -133,10 +133,31 @@ func (q *Query) WhereColumn(a, op, b string) *Query {
 	return n
 }
 
-// WhereTime 是 M3 的时间条件入口占位（today/week/month/between）。
+// WhereTime 按时间范围过滤（对应 ThinkPHP 的 whereTime）。
+//
+// 支持 today / yesterday / week / month / year，以数据库时区的 now() 为基准。
+// 生成的是半开区间（>= 起点 AND < 终点），可以用上索引。
 func (q *Query) WhereTime(field, rule string) *Query {
-	// M0 只验证形态，具体日期运算在 M3 的方言层实现
-	return q.WhereRaw(fmt.Sprintf("%s %s", quoteIdent(field), rule))
+	f := quoteIdent(field)
+	switch strings.ToLower(rule) {
+	case "today":
+		return q.WhereRaw(f + " >= date_trunc('day', now())").
+			WhereRaw(f + " < date_trunc('day', now()) + interval '1 day'")
+	case "yesterday":
+		return q.WhereRaw(f + " >= date_trunc('day', now()) - interval '1 day'").
+			WhereRaw(f + " < date_trunc('day', now())")
+	case "week":
+		return q.WhereRaw(f + " >= date_trunc('week', now())").
+			WhereRaw(f + " < date_trunc('week', now()) + interval '1 week'")
+	case "month":
+		return q.WhereRaw(f + " >= date_trunc('month', now())").
+			WhereRaw(f + " < date_trunc('month', now()) + interval '1 month'")
+	case "year":
+		return q.WhereRaw(f + " >= date_trunc('year', now())").
+			WhereRaw(f + " < date_trunc('year', now()) + interval '1 year'")
+	}
+	// 未知规则不生成任何条件，避免拼出非法 SQL
+	return q
 }
 
 // Order 添加排序，如 "id desc"。

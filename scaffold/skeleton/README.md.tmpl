@@ -37,6 +37,38 @@ rise make:controller index/User
 
 会生成 `app/index/controller/user.go`，并按提示在 `route/web.go` 里加一行注册。
 
+## 数据库
+
+配置在 `config/database.yaml`。连接是**延迟建立**的：启动服务不碰数据库，
+第一次用到时才连，因此数据库短暂不可用不影响服务启动。
+
+```go
+func (c *Index) Users(ctx *rise.Context) (any, error) {
+	conn, err := c.DB()
+	if err != nil {
+		return nil, err
+	}
+
+	// 查询构造器
+	rows, err := db.Table(conn, "user").Where("status", 1).Order("id desc").Limit(10).Select()
+	if err != nil {
+		return nil, err
+	}
+
+	// 或者用模型
+	users, err := orm.Of[User](conn).Where("status", 1).Select()
+	if err != nil {
+		return nil, err
+	}
+	return users, nil
+}
+```
+
+连通性检查：`curl http://127.0.0.1:8000/db/ping`
+
+建表不在框架内，用 [goose](https://github.com/pressly/goose) 或 atlas：
+`database/migrations/` 放迁移脚本，部署前执行 `goose up`。
+
 ## 配置
 
 - 配置文件：`config/*.yaml`

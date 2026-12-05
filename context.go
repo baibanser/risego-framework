@@ -2,6 +2,7 @@ package rise
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/baibanser/risego-framework/config"
+	"github.com/baibanser/risego-framework/db/pgx"
 	"github.com/baibanser/risego-framework/http/binding"
 	"github.com/baibanser/risego-framework/log"
 )
@@ -92,6 +94,14 @@ func (c *Context) initParams() {
 			}
 		}
 	})
+}
+
+// DB 是 c.App().DB() 的快捷方式。
+func (c *Context) DB() (*pgx.Conn, error) {
+	if c.app == nil {
+		return nil, fmt.Errorf("rise: context is not bound to an application")
+	}
+	return c.app.DB()
 }
 
 // App 返回所属应用实例。
