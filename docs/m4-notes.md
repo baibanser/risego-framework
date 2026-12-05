@@ -179,3 +179,112 @@ got.Save()          // 什么都没更新，也不报错
 - `$user->nickname` 触发 `getNicknameAttr` 在 Go 里只能是 `user.Attr("nickname")`。
 
 这两个偏离需要写进迁移指南，并给出"为什么"——不是做不到，而是 Go 不允许拦截字段访问。
+
+---
+
+## 七、模型事件（第三批）
+
+### 7.1 用接口，不用注册
+
+```go
+func (u *User) BeforeInsert() error {
+	if u.Name == "" { return errors.New("name required") }
+	return nil
+}
+```
+
+10 个钩子各自对应一个接口（`BeforeInserter` / `AfterUpdater` …）。选接口而不是注册回调的理由：
+
+- **编译期校验**。写错方法名（`BeforInsert`）会变成一个没被调用的普通方法，注册式则要到运行时才静默失效。
+- **零框架开销**。类型断言比查表快，也不需要维护事件名常量。
+
+事件返回 `error` 会中断操作，SQL 不会执行。
+
+### 7.2 顺序
+
+```
+insert:  before_write → before_insert → SQL → after_insert → after_write
+update:  [算差异] → before_write → [重算差异] → before_update → SQL → after_update → after_write
+delete:  before_delete → SQL → after_delete
+restore: before_restore → SQL → after_restore
+```
+
+与 TP 有一处**刻意的差异**：
+
+> TP 会先触发 `before_write`，再算差异；即使最终没有任何字段变化，`before_write` 也已经跑过了。
+
+我们改成 **先算差异，没变化就直接返回（不触发任何事件）**。理由：一个叫 `before_update` 的事件监听器，不应该在"根本不更新"时被调用——那种"事件触发了但什么也没发生"的行为是排查问题的噩梦。
+
+`before_write` 可能修改字段，所以触发后会**重新计算一次差异**，确保改动被写回。
+
+---
+
+## 八、关联（第四批，部分）
+
+### 8.1 形态
+
+```go
+type User struct {
+	orm.Base
+	ID   int64  `db:"id" pk:"true"`
+	Name string `db:"name"`
+}
+
+func (u *User) Posts() *orm.HasMany[Post] {
+	return orm.HasManyOf[Post](u, "posts", "user_id", "id")
+}
+```
+
+用法：
+
+```go
+posts, _ := user.Posts().Get()                             // 惰性
+users, _ := orm.Of[User](conn).With("posts").Select()      // 预载
+v, ok := users[0].Relation("posts")                        // 读缓存
+```
+
+已实现：`HasOne` / `HasMany` / `BelongsTo` + 预载 + 惰性。
+未实现：`BelongsToMany` / `HasManyThrough` / `Morph*` / 嵌套 `With("posts.comments")` / `WithCount`。
+
+### 8.2 缓存机制
+
+关联数据存在 `Base.relations` 里（`map[string]any`）。`Get()` 先查缓存，命中就不查库；
+预载时由框架直接写入缓存。所以「预载过的关联再调 `Get()`」是零 SQL 的。
+
+### 8.3 为什么必须显式写关联名
+
+```go
+orm.HasManyOf[Post](u, "posts", "user_id", "id")
+//                      ↑ 关联名
+```
+
+Go 拿不到"调用该方法时的字段名"，无法像 TP 那样靠方法名 `posts()` 自动推断。
+显式传名字还有额外好处：缓存键、`With("posts")` 的匹配、错误信息都依赖它，明确比推断可靠。
+
+### 8.4 踩坑：从属关联的取值方向是反的
+
+三个关联的「谁读哪个键」方向不同：
+
+| 关联 | 父对象取值 | 子/对端表匹配 |
+|---|---|---|
+| `HasMany` / `HasOne` | 父表**主键** `id` | 子表**外键** `user_id` |
+| `BelongsTo` | 父表**外键** `user_id` | 对端表**主键** `id` |
+
+第一版统一用 `localKey` 取值，结果 `BelongsTo` 拿的是帖子自己的 `id` 去匹配用户 `id`——
+**在种子数据里 post.id 恰好等于 user.id，测试全绿**。直到加了 4 条帖子（id 1..4 对 user_id 1,1,2,2）
+才暴露：第 2 条帖子（user_id=1）拿到了 bob。
+
+修法：`relationCore` 增加 `parentKey`，按关联类型决定方向。
+
+这条值得记住：**能被数据巧合掩盖的 bug，只有"数据形状不再巧合"时才会现行**。
+
+### 8.5 N+1 的量化证明
+
+测试里加了一个 `countingConn`（包装 `db.Conn` 统计 Query 次数）：
+
+| 方式 | 3 个用户 + 4 篇帖子 | 查询次数 |
+|---|---|---|
+| `With("posts")` | 一次 IN 查询 + 分桶 | **2** |
+| 循环 `u.Posts().Get()` | 每个用户一次 | **4**（1 + 3） |
+
+不是"应该更快"，是**断言了具体次数**——以后谁把预载改坏了，这条测试会立刻失败。

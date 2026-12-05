@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/baibanser/risego-framework/db"
@@ -24,6 +25,7 @@ type Model[T any] struct {
 	hidden   []string
 	visible  []string
 	appended []string
+	with     []string
 }
 
 // Of 创建绑定到某个模型的查询入口。
@@ -158,6 +160,18 @@ func (m *Model[T]) Append(columns ...string) *Model[T] {
 	return &n
 }
 
+// With 预载关联（对应 ThinkPHP 的 with()）。
+//
+//	orm.Of[User](conn).With("posts").Select()
+//
+// 预载会用「一次 IN 查询 + 分桶回填」替代逐条查询，避免 N+1。
+// 目前支持单层关联；嵌套（"posts.comments"）留待后续。
+func (m *Model[T]) With(names ...string) *Model[T] {
+	n := *m
+	n.with = append(append([]string{}, m.with...), names...)
+	return &n
+}
+
 // ToSQL 返回当前查询生成的 SQL（对应 fetchSql）。
 func (m *Model[T]) ToSQL() (string, []any) { return m.q.ToSQL() }
 
@@ -174,7 +188,15 @@ func (m *Model[T]) Find() (*T, error) {
 	if row == nil {
 		return nil, nil
 	}
-	return m.decode(row)
+
+	v, err := m.decode(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.applyWith([]*T{v}); err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 // Select 返回全部记录。
@@ -191,42 +213,77 @@ func (m *Model[T]) Select() ([]*T, error) {
 		}
 		out = append(out, v)
 	}
+
+	if err := m.applyWith(out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// applyWith 批量预载关联。
+func (m *Model[T]) applyWith(rows []*T) error {
+	if len(m.with) == 0 {
+		return nil
+	}
+
+	// 先校验关联名：即使结果为空也要报错，否则拼错名字永远发现不了
+	var zero T
+	mt := metaOf(reflect.TypeOf(zero))
+	for _, name := range m.with {
+		if strings.Contains(name, ".") {
+			return fmt.Errorf("orm: nested with(%q) is not supported yet", name)
+		}
+		if _, ok := mt.Relations[strings.ToLower(name)]; !ok {
+			return fmt.Errorf("orm: relation %q not found on %s", name, mt.Table)
+		}
+	}
+
+	if len(rows) == 0 {
+		return nil
+	}
+	parents := make([]any, len(rows))
+	for i, r := range rows {
+		parents[i] = r
+	}
+
+	first := reflect.ValueOf(rows[0])
+	for _, name := range m.with {
+		idx := mt.Relations[strings.ToLower(name)]
+
+		out := first.Method(idx).Call(nil)
+		desc, ok := out[0].Interface().(preloader)
+		if !ok {
+			return fmt.Errorf("orm: %q is not a preloadable relation", name)
+		}
+		if err := desc.preload(parents); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Count 返回满足条件的行数。
 func (m *Model[T]) Count() (int64, error) { return m.q.Count() }
 
 // Create 插入一条记录并回填主键。
+//
+// 与实例方法 Save() 走同一条路径，因此模型事件（before_insert 等）同样会触发。
 func (m *Model[T]) Create(ptr *T) error {
 	if ptr == nil {
 		return errNilModel
 	}
+
 	rv := reflect.ValueOf(ptr).Elem()
 	mt := metaOf(rv.Type())
 
-	// 自动时间戳
-	now := time.Now()
-	setTimeField(rv, mt.CreatedIndex, now)
-	setTimeField(rv, mt.UpdatedIndex, now)
-
-	data, err := extractData(rv, mt, false)
-	if err != nil {
-		return err
-	}
-	if mt.PKIndex >= 0 && rv.Field(mt.PKIndex).IsZero() {
-		delete(data, mt.PK)
+	if mt.BaseIndex >= 0 {
+		bindBase(rv, mt, m.conn, false, nil)
+		b, _ := rv.Field(mt.BaseIndex).Addr().Interface().(*Base)
+		return b.insert(rv, mt)
 	}
 
-	id, err := m.q.Table(mt.Table).InsertGetID(data, mt.PK)
-	if err != nil {
-		return err
-	}
-	if mt.PKIndex >= 0 && rv.Field(mt.PKIndex).IsZero() {
-		_ = setField(rv.Field(mt.PKIndex), id)
-	}
-	bindBase(rv, mt, m.conn, true, snapshot(rv, mt))
-	return nil
+	// 没有嵌入 Base 的模型也能插入，只是拿不到实例方法
+	return (&Base{owner: ptr, conn: m.conn}).insert(rv, mt)
 }
 
 // Update 按主键更新整行。

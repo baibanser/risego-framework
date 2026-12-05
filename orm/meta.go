@@ -40,7 +40,12 @@ type meta struct {
 	// 获取器 / 修改器：列名 → 方法序号（基于 *T 的方法集）
 	Getters map[string]int
 	Setters map[string]int
+
+	// 关联：关联名（小写）→ 方法序号
+	Relations map[string]int
 }
+
+var preloaderType = reflect.TypeOf((*preloader)(nil)).Elem()
 
 var metaCache sync.Map // reflect.Type → *meta
 
@@ -77,6 +82,7 @@ func buildMeta(t reflect.Type) *meta {
 		SoftIndex:     -1,
 		Getters:       map[string]int{},
 		Setters:       map[string]int{},
+		Relations:     map[string]int{},
 	}
 
 	for i := range t.NumField() {
@@ -131,6 +137,7 @@ func buildMeta(t reflect.Type) *meta {
 	}
 
 	scanAccessors(t, m)
+	scanRelations(t, m)
 
 	// 没有显式标注时，约定主键为 id
 	if m.PKIndex < 0 {
@@ -182,6 +189,27 @@ func scanAccessors(t reflect.Type, m *meta) {
 		} else {
 			m.Setters[col] = i
 		}
+	}
+}
+
+// scanRelations 扫描返回关联描述符的方法。
+//
+// 判定方式：无入参、单个返回值、且返回值实现了 preloader。
+// 这样用户不必额外注册，声明一个 Posts() 方法就够了。
+func scanRelations(t reflect.Type, m *meta) {
+	pt := reflect.PointerTo(t)
+
+	for i := range pt.NumMethod() {
+		method := pt.Method(i)
+		ft := method.Type
+
+		if ft.NumIn() != 1 || ft.NumOut() != 1 {
+			continue
+		}
+		if !ft.Out(0).Implements(preloaderType) {
+			continue
+		}
+		m.Relations[snake(method.Name)] = i
 	}
 }
 

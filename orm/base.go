@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/baibanser/risego-framework/db"
@@ -38,6 +39,8 @@ type Base struct {
 	hidden   map[string]bool // 输出时隐藏的列
 	visible  map[string]bool // 输出时只保留的列
 	appended []string        // 输出时追加的虚拟字段
+
+	relations map[string]any // 预载/惰性加载的关联缓存
 }
 
 // SoftDeletes 嵌入后即获得软删除能力。
@@ -51,6 +54,28 @@ type Base struct {
 // 默认列名 deleted_at；模型查询会自动追加 deleted_at IS NULL。
 type SoftDeletes struct {
 	DeletedAt *time.Time `db:"deleted_at"`
+}
+
+// OrmConn 暴露模型使用的连接，供关联描述符复用。
+func (b *Base) OrmConn() db.Conn { return b.conn }
+
+// Relation 返回已加载的关联数据（对应 ThinkPHP 的 $user->posts）。
+//
+//	posts, _ := u.Relation("posts")
+func (b *Base) Relation(name string) (any, bool) {
+	return b.relation(strings.ToLower(name))
+}
+
+func (b *Base) relation(name string) (any, bool) {
+	v, ok := b.relations[name]
+	return v, ok
+}
+
+func (b *Base) setRelation(name string, v any) {
+	if b.relations == nil {
+		b.relations = map[string]any{}
+	}
+	b.relations[name] = v
 }
 
 // Exists 报告这条记录是否已存在于数据库。
@@ -73,6 +98,13 @@ func (b *Base) Save() error {
 }
 
 func (b *Base) insert(rv reflect.Value, mt *meta) error {
+	if err := fireBeforeWrite(b.owner); err != nil {
+		return err
+	}
+	if err := fireBeforeInsert(b.owner); err != nil {
+		return err
+	}
+
 	now := time.Now()
 	setTimeField(rv, mt.CreatedIndex, now)
 	setTimeField(rv, mt.UpdatedIndex, now)
@@ -95,20 +127,43 @@ func (b *Base) insert(rv reflect.Value, mt *meta) error {
 
 	b.exists = true
 	b.origin = snapshot(rv, mt)
-	return nil
+
+	if err := fireAfterInsert(b.owner); err != nil {
+		return err
+	}
+	return fireAfterWrite(b.owner)
 }
 
 func (b *Base) update(rv reflect.Value, mt *meta) error {
 	if mt.PKIndex < 0 {
 		return errNoPrimaryKey
 	}
-
+	// 先算差异：真的没变化就什么也不做——不触发事件、不产生 SQL。
+	// 这比 TP「先触发 before_write 再看有没有变化」更严格：
+	// 一个叫 before_update 的事件，不应该在根本不更新时被调用。
 	data, err := changedData(rv, mt, b.origin)
 	if err != nil {
 		return err
 	}
 	if len(data) == 0 {
-		return nil // 没有变化，不产生 SQL（也不刷新 updated_at，与 TP 一致）
+		return nil
+	}
+
+	if err := fireBeforeWrite(b.owner); err != nil {
+		return err
+	}
+
+	// before_write 可能改了字段，重新算一次差异
+	data, err = changedData(rv, mt, b.origin)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return nil
+	}
+
+	if err := fireBeforeUpdate(b.owner); err != nil {
+		return err
 	}
 
 	// 确实有变化，才刷新时间戳
@@ -124,7 +179,11 @@ func (b *Base) update(rv reflect.Value, mt *meta) error {
 	}
 
 	b.origin = snapshot(rv, mt)
-	return nil
+
+	if err := fireAfterUpdate(b.owner); err != nil {
+		return err
+	}
+	return fireAfterWrite(b.owner)
 }
 
 // Delete 按主键删除。嵌入 SoftDeletes 时改为写入删除时间。
@@ -140,6 +199,10 @@ func (b *Base) Delete() error {
 
 	pkVal := rv.Field(mt.PKIndex).Interface()
 
+	if err := fireBeforeDelete(b.owner); err != nil {
+		return err
+	}
+
 	if mt.hasSoftDelete() {
 		now := time.Now()
 		if _, err := tableOf(b).Where(mt.PK, pkVal).
@@ -149,14 +212,14 @@ func (b *Base) Delete() error {
 		if sd := mt.softField(rv); sd != nil {
 			sd.DeletedAt = &now
 		}
-		return nil
+		return fireAfterDelete(b.owner)
 	}
 
 	if _, err := tableOf(b).Where(mt.PK, pkVal).Delete(); err != nil {
 		return err
 	}
 	b.exists = false
-	return nil
+	return fireAfterDelete(b.owner)
 }
 
 // Restore 恢复被软删除的记录。模型未嵌入 SoftDeletes 时返回错误。
@@ -173,6 +236,10 @@ func (b *Base) Restore() error {
 		return errNoPrimaryKey
 	}
 
+	if err := fireBeforeRestore(b.owner); err != nil {
+		return err
+	}
+
 	pkVal := rv.Field(mt.PKIndex).Interface()
 	if _, err := tableOf(b).Where(mt.PK, pkVal).
 		Update(map[string]any{mt.SoftDelete: nil}); err != nil {
@@ -183,7 +250,7 @@ func (b *Base) Restore() error {
 		sd.DeletedAt = nil
 	}
 	b.exists = true
-	return nil
+	return fireAfterRestore(b.owner)
 }
 
 // Trashed 报告该记录是否已被软删除。
