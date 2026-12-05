@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
@@ -23,11 +24,27 @@ type meta struct {
 	Fields    []fieldMeta
 	ColIndex  map[string]int // 列名 → Fields 下标
 	BaseIndex int            // 嵌入 Base 的字段序号，-1 表示未嵌入
+
+	// 自动时间戳
+	CreatedAt    string
+	CreatedIndex int
+	UpdatedAt    string
+	UpdatedIndex int
+
+	// 软删除
+	SoftBaseIndex int    // 嵌入 SoftDeletes 的字段序号，-1 表示不支持软删除
+	SoftDelete    string // 软删除列名
+	SoftIndex     int    // 软删除字段序号
 }
 
 var metaCache sync.Map // reflect.Type → *meta
 
-var baseType = reflect.TypeOf(Base{})
+var (
+	baseType    = reflect.TypeOf(Base{})
+	softType    = reflect.TypeOf(SoftDeletes{})
+	timeType    = reflect.TypeOf(time.Time{})
+	timePtrType = reflect.TypeOf((*time.Time)(nil))
+)
 
 // metaOf 返回类型的元数据（带缓存）。
 func metaOf(t reflect.Type) *meta {
@@ -44,22 +61,36 @@ func metaOf(t reflect.Type) *meta {
 
 func buildMeta(t reflect.Type) *meta {
 	m := &meta{
-		Table:     snake(t.Name()),
-		PK:        "id",
-		PKIndex:   -1,
-		ColIndex:  map[string]int{},
-		BaseIndex: -1,
+		Table:         snake(t.Name()),
+		PK:            "id",
+		PKIndex:       -1,
+		ColIndex:      map[string]int{},
+		BaseIndex:     -1,
+		CreatedIndex:  -1,
+		UpdatedIndex:  -1,
+		SoftBaseIndex: -1,
+		SoftIndex:     -1,
 	}
 
 	for i := range t.NumField() {
 		f := t.Field(i)
-		if f.Type == baseType {
+
+		// 内嵌类型的处理
+		switch f.Type {
+		case baseType:
 			m.BaseIndex = i
 			continue
+		case softType:
+			m.SoftBaseIndex = i
+			m.SoftIndex = i
+			m.SoftDelete = "deleted_at"
+			continue
 		}
+
 		if f.PkgPath != "" { // 未导出字段
 			continue
 		}
+
 		col := f.Tag.Get("db")
 		if col == "-" {
 			continue
@@ -74,6 +105,18 @@ func buildMeta(t reflect.Type) *meta {
 			fm.PK = true
 			m.PK = col
 			m.PKIndex = i
+		}
+
+		// 约定：CreatedAt / UpdatedAt 自动成为时间戳字段
+		if f.Type == timeType || f.Type == timePtrType {
+			switch f.Name {
+			case "CreatedAt":
+				m.CreatedAt = col
+				m.CreatedIndex = i
+			case "UpdatedAt":
+				m.UpdatedAt = col
+				m.UpdatedIndex = i
+			}
 		}
 
 		m.ColIndex[col] = len(m.Fields)
@@ -91,6 +134,18 @@ func buildMeta(t reflect.Type) *meta {
 		}
 	}
 	return m
+}
+
+// hasSoftDelete 报告该模型是否支持软删除。
+func (m *meta) hasSoftDelete() bool { return m.SoftBaseIndex >= 0 }
+
+// softField 返回模型里 SoftDeletes 字段的可写指针。
+func (m *meta) softField(rv reflect.Value) *SoftDeletes {
+	if m.SoftBaseIndex < 0 {
+		return nil
+	}
+	sd, _ := rv.Field(m.SoftBaseIndex).Addr().Interface().(*SoftDeletes)
+	return sd
 }
 
 // snake 把 Go 命名转成表字段命名。

@@ -94,7 +94,8 @@ func TestBaseSaveAndDelete(t *testing.T) {
 	if err := u.Save(); err != nil {
 		t.Fatal(err)
 	}
-	want := `UPDATE "user" SET "age" = $1, "name" = $2 WHERE "id" = $3`
+	// 脏检查：只更新改动过的字段（age 没改，不应出现在 SET 里）
+	want := `UPDATE "user" SET "name" = $1 WHERE "id" = $2`
 	if conn.LastSQL() != want {
 		t.Fatalf("UPDATE SQL 不符\nwant: %s\n got: %s", want, conn.LastSQL())
 	}

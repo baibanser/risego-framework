@@ -2,7 +2,7 @@
 
 > 用 Go 复刻 ThinkPHP 5.1 的心智模型，而不是翻译它的代码。
 
-**状态：M3 已完成。** M0 验证 API 形态，M1 落地运行时内核，M2 交付可运行脚手架，M3 把数据层放到 **真实 PostgreSQL 18** 上跑通。
+**状态：M4 进行中。** M0 验证 API 形态，M1 运行时内核，M2 可运行脚手架，M3 数据层（真实 PG 验证），M4 已交付自动时间戳 / 软删除 / 脏检查。
 
 - 运行时：Go 1.27+ / PostgreSQL 18
 - 模块：`github.com/baibanser/risego-framework`
@@ -10,6 +10,7 @@
 - 上游规划：[`docs/risego-plan-v1.0.md`](../docs/risego-plan-v1.0.md)
 - M0 评审记录：[`docs/m0-review.md`](docs/m0-review.md)
 - M3 数据层验证：[`docs/m3-notes.md`](docs/m3-notes.md)
+- M4 模型层进展：[`docs/m4-notes.md`](docs/m4-notes.md)
 
 ---
 
@@ -150,7 +151,7 @@ func TestPing(t *testing.T) {
 | M1 | 配置 / 容器 / 日志 / 错误页 / 测试基座 | ✅ 完成 |
 | M2 | 命名路由 / URL 反查 / 405+OPTIONS / 参数绑定 / **脚手架与 CLI** | ✅ 完成 |
 | M3 | 数据层（pgx + 查询构造器 + 事务 + 真实 PG 验证） | ✅ 完成 |
-| M4 | ORM（关联、时间戳、软删除、获取器） | 待开始 |
+| M4 | ORM（关联、时间戳、软删除、获取器） | 🔄 进行中：时间戳/软删除/脏检查 ✅ |
 | M5 | 验证器 / 分页 / 上传 / Session / Cache | 待开始 |
 | M6 | TP 模板语法引擎 | 待开始 |
 | M7 | 控制台 + 代码生成 | 待开始 |

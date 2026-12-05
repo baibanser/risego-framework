@@ -8,8 +8,6 @@ import (
 	"github.com/baibanser/risego-framework/db"
 )
 
-var timeType = reflect.TypeOf(time.Time{})
-
 // Model 是泛型 ActiveRecord 入口（对应 ThinkPHP 的模型静态调用）。
 //
 //	m := orm.Of[User](conn)
@@ -20,14 +18,34 @@ var timeType = reflect.TypeOf(time.Time{})
 type Model[T any] struct {
 	conn db.Conn
 	q    *db.Query
+	meta *meta
 }
 
 // Of 创建绑定到某个模型的查询入口。
 func Of[T any](conn db.Conn) *Model[T] {
 	var zero T
-	t := reflect.TypeOf(zero)
-	m := metaOf(t)
-	return &Model[T]{conn: conn, q: db.Table(conn, m.Table)}
+	mt := metaOf(reflect.TypeOf(zero))
+
+	q := db.Table(conn, mt.Table)
+	// 软删除模型默认只看未删除记录
+	if mt.hasSoftDelete() {
+		q = q.WhereNull(mt.SoftDelete)
+	}
+	return &Model[T]{conn: conn, q: q, meta: mt}
+}
+
+// WithTrashed 包含已被软删除的记录（对应 ThinkPHP 的 withTrashed）。
+func (m *Model[T]) WithTrashed() *Model[T] {
+	n := *m
+	n.q = db.Table(m.conn, m.meta.Table)
+	return &n
+}
+
+// OnlyTrashed 只查已被软删除的记录（对应 ThinkPHP 的 onlyTrashed）。
+func (m *Model[T]) OnlyTrashed() *Model[T] {
+	n := *m
+	n.q = db.Table(m.conn, m.meta.Table).WhereNotNull(m.meta.SoftDelete)
+	return &n
 }
 
 // Table 覆盖表名（对应模型里的 $table 属性）。
@@ -157,6 +175,11 @@ func (m *Model[T]) Create(ptr *T) error {
 	rv := reflect.ValueOf(ptr).Elem()
 	mt := metaOf(rv.Type())
 
+	// 自动时间戳
+	now := time.Now()
+	setTimeField(rv, mt.CreatedIndex, now)
+	setTimeField(rv, mt.UpdatedIndex, now)
+
 	data := extractData(rv, mt, false)
 	if mt.PKIndex >= 0 && rv.Field(mt.PKIndex).IsZero() {
 		delete(data, mt.PK)
@@ -169,7 +192,7 @@ func (m *Model[T]) Create(ptr *T) error {
 	if mt.PKIndex >= 0 && rv.Field(mt.PKIndex).IsZero() {
 		setField(rv.Field(mt.PKIndex), id)
 	}
-	bindBase(rv, mt, m.conn, true)
+	bindBase(rv, mt, m.conn, true, snapshot(rv, mt))
 	return nil
 }
 
@@ -216,11 +239,13 @@ func decodeInto[T any](row map[string]any, conn db.Conn, exists bool) *T {
 		setField(rv.Field(mt.Fields[idx].Index), val)
 	}
 
-	bindBase(rv, mt, conn, exists)
+	// 快照必须取自「解码后的结构体字段」，而不是原始行：
+	// 原始行里是 int64，字段可能是 int，类型不一致会让脏检查误判为"每次都变了"。
+	bindBase(rv, mt, conn, exists, snapshot(rv, mt))
 	return v
 }
 
-func bindBase(rv reflect.Value, mt *meta, conn db.Conn, exists bool) {
+func bindBase(rv reflect.Value, mt *meta, conn db.Conn, exists bool, origin map[string]any) {
 	if mt.BaseIndex < 0 {
 		return
 	}
@@ -231,6 +256,7 @@ func bindBase(rv reflect.Value, mt *meta, conn db.Conn, exists bool) {
 	b.owner = rv.Addr().Interface()
 	b.conn = conn
 	b.exists = exists
+	b.origin = origin
 }
 
 func extractData(rv reflect.Value, mt *meta, skipPK bool) map[string]any {
