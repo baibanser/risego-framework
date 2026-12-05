@@ -2,6 +2,7 @@ package rise
 
 import (
 	"encoding/json"
+	"html/template"
 	"net/http"
 	"strconv"
 )
@@ -133,6 +134,10 @@ func Negotiate(v any) (*Response, error) {
 
 	case string:
 		return HTML(x), nil
+
+	case template.HTML:
+		// 模板引擎的产物已经是安全 HTML，直接输出，不再转义
+		return HTML(string(x)), nil
 
 	case []byte:
 		return &Response{Status: http.StatusOK, Header: http.Header{}, Body: x, ContentType: TypeBin}, nil

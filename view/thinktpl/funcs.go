@@ -1,0 +1,317 @@
+// Package thinktpl 把 ThinkPHP 模板语法编译成 html/template。
+//
+//	engine := thinktpl.New("view")
+//	html, err := engine.Render("index/index", map[string]any{"name": "张三"})
+//
+// 设计取舍：不自己写渲染引擎，而是编译成 html/template。
+// 自动转义、嵌套模板、include 全都是现成的，这里只保证「编译产物语义等价」。
+package thinktpl
+
+import (
+	"crypto/md5"
+	"encoding/hex"
+	"fmt"
+	"html/template"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// FuncMap 返回编译后模板可用的函数。
+func FuncMap() template.FuncMap {
+	return template.FuncMap{
+		"get":      Get,
+		"add1":     func(i int) int { return i + 1 },
+		"dflt":     defaultOf,
+		"md5":      md5Of,
+		"upper":    strings.ToUpper,
+		"lower":    strings.ToLower,
+		"trim":     strings.TrimSpace,
+		"raw":      rawHTML,
+		"date":     formatDate,
+		"join":     joinOf,
+		"len":      lenOf,
+		"str":      strOf,
+		"num":      numOf,
+		"is_empty": isEmptyOf,
+	}
+}
+
+// Get 按点路径从任意值里取值。
+//
+//	Get(data, "user.nickname")
+//	Get(data, "list.0.name")
+//
+// 支持 map[string]any、结构体字段（大小写不敏感）、切片索引、方法调用。
+// 任何一段取不到时返回 ""，与 ThinkPHP 的"缺失变量输出空"行为一致。
+func Get(root any, path string) any {
+	if path == "" {
+		return root
+	}
+
+	cur := root
+	for _, seg := range strings.Split(path, ".") {
+		if seg == "" {
+			continue
+		}
+		next, ok := step(cur, seg)
+		if !ok {
+			return ""
+		}
+		cur = next
+	}
+	return cur
+}
+
+func step(v any, key string) (any, bool) {
+	if v == nil {
+		return nil, false
+	}
+
+	// 先处理最常见的 map[string]any
+	if m, ok := v.(map[string]any); ok {
+		out, exists := m[key]
+		return out, exists
+	}
+	if m, ok := v.(map[string]string); ok {
+		out, exists := m[key]
+		return out, exists
+	}
+
+	rv := reflect.ValueOf(v)
+
+	// 先试方法：模板里常写 {$page.HTML}，HTML 是指针接收者，
+	// 一旦解引用成 struct 值就取不到了，所以必须在解引用之前试。
+	if out, ok := callNoArg(rv, key); ok {
+		return out, true
+	}
+
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil, false
+		}
+		rv = rv.Elem()
+	}
+
+	// 解引用后再试一次（值接收者的方法）
+	if out, ok := callNoArg(rv, key); ok {
+		return out, true
+	}
+
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.Type().Key().Kind() == reflect.String {
+			out := rv.MapIndex(reflect.ValueOf(key).Convert(rv.Type().Key()))
+			if out.IsValid() {
+				return out.Interface(), true
+			}
+		}
+		return nil, false
+
+	case reflect.Slice, reflect.Array:
+		idx, err := strconv.Atoi(key)
+		if err != nil || idx < 0 || idx >= rv.Len() {
+			return nil, false
+		}
+		return rv.Index(idx).Interface(), true
+
+	case reflect.Struct:
+		// 字段名大小写不敏感，兼容 {$user.Nickname} 与 {$user.nickname}
+		rt := rv.Type()
+		for i := range rt.NumField() {
+			f := rt.Field(i)
+			if !f.IsExported() {
+				continue
+			}
+			if strings.EqualFold(f.Name, key) {
+				return rv.Field(i).Interface(), true
+			}
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
+// defaultOf 实现 |default='x'：值为空时取默认值。
+//
+// 管道里是 {{ get . "a" | dflt "x" }}，所以签名是 (def, v)。
+func defaultOf(def, v any) any {
+	if v == nil {
+		return def
+	}
+	if s, ok := v.(string); ok && s == "" {
+		return def
+	}
+	return v
+}
+
+// strOf 把任意值转成字符串，比较标签与 eq 判断依赖它做宽松比较。
+func strOf(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
+// numOf 把任意值转成 float64，用于数值比较。
+func numOf(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case int32:
+		return float64(x)
+	case string:
+		var f float64
+		if _, err := fmt.Sscanf(strings.TrimSpace(x), "%f", &f); err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+// isEmptyOf 判断值是否为空（对应 TP 的 empty 标签）。
+func isEmptyOf(v any) bool {
+	if v == nil {
+		return true
+	}
+	if s, ok := v.(string); ok {
+		return s == ""
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+		return rv.Len() == 0
+	}
+	return false
+}
+
+func md5Of(v any) string {
+	sum := md5.Sum([]byte(fmt.Sprint(v)))
+	return hex.EncodeToString(sum[:])
+}
+
+func rawHTML(v any) template.HTML {
+	return template.HTML(fmt.Sprint(v)) //nolint:gosec // 由模板作者显式选择不转义
+}
+
+func joinOf(sep string, v any) string {
+	rv := reflect.ValueOf(v)
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return fmt.Sprint(v)
+	}
+	parts := make([]string, rv.Len())
+	for i := range rv.Len() {
+		parts[i] = fmt.Sprint(rv.Index(i).Interface())
+	}
+	return strings.Join(parts, sep)
+}
+
+func lenOf(v any) int {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map, reflect.String:
+		return rv.Len()
+	}
+	return 0
+}
+
+// callNoArg 调用无参方法，返回第一个非 error 的返回值。
+func callNoArg(rv reflect.Value, name string) (any, bool) {
+	if !rv.IsValid() {
+		return nil, false
+	}
+	m := rv.MethodByName(capitalize(name))
+	if !m.IsValid() || m.Type().NumIn() != 0 || m.Type().NumOut() == 0 {
+		return nil, false
+	}
+
+	out := m.Call(nil)
+	for _, o := range out {
+		if _, isErr := o.Interface().(error); isErr {
+			continue
+		}
+		return o.Interface(), true
+	}
+	return nil, false
+}
+
+// capitalize 首字母大写（字符串已废弃 Title）。
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// formatDate 用 PHP 的日期格式输出时间（对应 {:date('Y-m-d', $t)}）。
+func formatDate(format string, v any) string {
+	t, ok := toTime(v)
+	if !ok {
+		return ""
+	}
+	return t.Format(phpLayout(format))
+}
+
+func toTime(v any) (time.Time, bool) {
+	switch x := v.(type) {
+	case time.Time:
+		return x, true
+	case *time.Time:
+		if x == nil {
+			return time.Time{}, false
+		}
+		return *x, true
+	case int64:
+		return time.Unix(x, 0), true
+	case int:
+		return time.Unix(int64(x), 0), true
+	case string:
+		for _, layout := range []string{
+			"2006-01-02 15:04:05", time.RFC3339, "2006-01-02",
+		} {
+			if t, err := time.ParseInLocation(layout, x, time.Local); err == nil {
+				return t, true
+			}
+		}
+	}
+	return time.Time{}, false
+}
+
+// phpLayout 把 PHP 日期格式转成 Go 的 layout。
+//
+//	Y → 2006, m → 01, d → 02, H → 15, i → 04, s → 05
+func phpLayout(format string) string {
+	repl := []struct{ php, golang string }{
+		{"Y", "2006"}, {"y", "06"},
+		{"m", "01"}, {"n", "1"},
+		{"d", "02"}, {"j", "2"},
+		{"H", "15"}, {"G", "15"},
+		{"i", "04"}, {"s", "05"},
+		{"A", "PM"}, {"a", "pm"},
+		{"T", "MST"},
+	}
+
+	var b strings.Builder
+	for _, r := range format {
+		s := string(r)
+		replaced := false
+		for _, m := range repl {
+			if s == m.php {
+				b.WriteString(m.golang)
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}

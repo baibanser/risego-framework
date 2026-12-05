@@ -13,6 +13,7 @@
 - M4 模型层进展：[`docs/m4-notes.md`](docs/m4-notes.md)
 - M5 输入输出：[`docs/m5-notes.md`](docs/m5-notes.md)
 - M7 代码生成：[`docs/m7-notes.md`](docs/m7-notes.md)
+- M6 模板引擎：[`docs/m6-notes.md`](docs/m6-notes.md)
 
 ---
 
@@ -156,7 +157,7 @@ func TestPing(t *testing.T) {
 | M3 | 数据层（pgx + 查询构造器 + 事务 + 真实 PG 验证） | ✅ 完成 |
 | M4 | ORM（关联、时间戳、软删除、获取器） | ✅ 完成（7 类关联 / 嵌套预载 / WithCount） |
 | M5 | 验证器 / 分页 / 上传 / Session / Cache | ✅ 完成 |
-| M6 | TP 模板语法引擎 | 待开始 |
+| M6 | TP 模板语法引擎 | 🔄 进行中：变量/过滤器/volist/if/include ✅ |
 | M7 | 控制台 + 代码生成 | 🔄 进行中：new / run / route:list / make:controller / **route:gen** ✅ |
 
 ### M0 的关键结论（已影响设计）
@@ -189,6 +190,7 @@ func TestPing(t *testing.T) {
 ├── paginate/          # 分页（JSON / HTML 两种输出）
 ├── cache/             # 缓存（memory / file / redis）+ 类型保真编解码
 ├── session/           # 会话（memory / file / redis）+ HttpOnly Cookie
+├── view/thinktpl/     # ThinkPHP 模板语法 → html/template 编译器
 ├── db/pgx/            # PostgreSQL 驱动（pgx v5）+ 事务
 ├── db/grammar/mysql/  # MySQL 方言（实验性，未在真实库验证）
 ├── scaffold/          # 应用骨架模板（go:embed）

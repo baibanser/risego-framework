@@ -22,6 +22,7 @@ import (
 	"github.com/baibanser/risego-framework/internal/radix"
 	"github.com/baibanser/risego-framework/log"
 	"github.com/baibanser/risego-framework/session"
+	"github.com/baibanser/risego-framework/view/thinktpl"
 )
 
 // ErrorRenderer 把 error 渲染成响应（对应 ThinkPHP 的 exception_handle）。
@@ -58,6 +59,9 @@ type App struct {
 
 	sessionOnce sync.Once
 	sessions    *session.Manager
+
+	viewOnce sync.Once
+	viewEng  *thinktpl.Engine
 }
 
 // New 创建一个应用实例。
@@ -145,6 +149,16 @@ func (a *App) SetLogger(l *log.Logger) *App {
 	a.log = l
 	a.box.Set("log", l)
 	return a
+}
+
+// View 返回模板引擎。Boot 之前调用时使用默认的 view 目录。
+func (a *App) View() *thinktpl.Engine {
+	a.viewOnce.Do(func() {
+		if a.viewEng == nil {
+			a.viewEng = thinktpl.New(a.Config().String("view.dir", "view"))
+		}
+	})
+	return a.viewEng
 }
 
 // Cache 返回缓存驱动。Boot 之前调用时退回进程内内存缓存。
@@ -379,6 +393,11 @@ func (a *App) Boot(opts ...Option) error {
 		return fmt.Errorf("boot: init session: %w", err)
 	}
 	a.sessions = sm
+
+	// 8. 模板引擎
+	ve := thinktpl.New(resolveDir(o.basePath, cfg.String("view.dir", "view")))
+	ve.SetDev(a.debug) // 调试模式下改模板立即生效
+	a.viewEng = ve
 
 	a.booted.Store(true)
 	SetDefault(a)

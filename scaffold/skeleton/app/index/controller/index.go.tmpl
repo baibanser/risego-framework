@@ -46,6 +46,17 @@ func (c *Index) Counter(ctx *rise.Context) (any, error) {
 	return map[string]any{"visits": n}, nil
 }
 
+// Page 渲染 ThinkPHP 语法的模板。
+// rise:ignore  ← 路由写在 route/web.go
+func (c *Index) Page(ctx *rise.Context) (any, error) {
+	return ctx.View("index/index", map[string]any{
+		"title": "RiseGo 模板示例",
+		"app":   ctx.Config().String("app.name"),
+		"list":  []string{"volist 循环", "if 条件判断", "过滤器与函数"},
+		"count": 3,
+	})
+}
+
 // Hello 演示路径参数与纯文本输出。
 // rise:ignore  ← 需要 /hello/:name 路径参数，生成器无法推断
 func (c *Index) Hello(ctx *rise.Context) (any, error) {

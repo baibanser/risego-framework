@@ -3,6 +3,7 @@ package rise
 import (
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"io"
 	"mime"
 	"net"
@@ -111,6 +112,19 @@ func (c *Context) DB() (*pgx.Conn, error) {
 
 // App 返回所属应用实例。
 func (c *Context) App() *App { return c.app }
+
+// View 渲染模板（对应 ThinkPHP 的 $this->fetch()）。
+//
+//	name 是相对 view 目录的模板名，可省略扩展名：
+//	    c.View("index/index", data)
+//
+// 返回值已经是安全的 HTML，直接 return 即可，不会被再次转义。
+func (c *Context) View(name string, data any) (template.HTML, error) {
+	if c.app == nil {
+		return "", fmt.Errorf("rise: context is not bound to an application")
+	}
+	return c.app.View().Render(name, data)
+}
 
 // Cache 返回缓存驱动。
 func (c *Context) Cache() cache.Store {

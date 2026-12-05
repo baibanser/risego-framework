@@ -18,4 +18,5 @@ func Register(app *rise.App) {
 	app.Get("/hello/:name", index.Hello).Name("hello")
 	app.Get("/db/ping", index.PingDB).Name("db.ping")
 	app.Get("/counter", index.Counter).Name("counter")
+	app.Get("/page", index.Page).Name("page")
 }

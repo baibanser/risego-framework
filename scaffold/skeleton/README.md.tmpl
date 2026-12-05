@@ -69,6 +69,18 @@ func (c *Index) Users(ctx *rise.Context) (any, error) {
 建表不在框架内，用 [goose](https://github.com/pressly/goose) 或 atlas：
 `database/migrations/` 放迁移脚本，部署前执行 `goose up`。
 
+## 模板
+
+`view/index/index.html` 用的是 ThinkPHP 语法：
+
+```html
+{volist name="list" id="vo"}<li>{$i}. {$vo}</li>{/volist}
+{if condition="$count gt 0"}共 {$count} 条{else/}暂无数据{/if}
+```
+
+控制器里 `return ctx.View("index/index", data)` 即可，变量默认 HTML 转义，
+需要原样输出时用 `{$html|raw}`。
+
 ## 缓存与会话
 
 ```go

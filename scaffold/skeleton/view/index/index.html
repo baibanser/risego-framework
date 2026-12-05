@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{$title}</title>
+</head>
+<body>
+  <h1>{$title}</h1>
+  <p>应用：{$app}</p>
+
+  <ul>
+    {volist name="list" id="vo"}
+    <li>{$i}. {$vo}</li>
+    {/volist}
+  </ul>
+
+  {if condition="$count gt 0"}
+  <p>共 {$count} 条</p>
+  {else/}
+  <p>暂无数据</p>
+  {/if}
+</body>
+</html>

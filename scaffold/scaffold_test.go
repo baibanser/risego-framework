@@ -31,6 +31,8 @@ func TestCreate(t *testing.T) {
 		"config/database.yaml",
 		"route/web.go",
 		"route/gen.go",
+		"view/index/index.html",
+		"config/view.yaml",
 		"app/index/controller/index.go",
 	}
 
