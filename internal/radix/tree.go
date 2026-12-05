@@ -1,0 +1,132 @@
+// Package radix 提供路由匹配内核。
+//
+// M0 实现「按路径段切分的前缀树」：静态段 O(1)、参数段 :name。
+// 匹配过程不分配（路径变量表在遇到第一个参数时才创建），
+// M2 会替换为压缩前缀树（radix tree）+ 正则约束 + 可选变量 [:name]，
+// 但对外接口保持不变，替换对上层透明。
+package radix
+
+import "strings"
+
+type node struct {
+	static   map[string]*node
+	param    *node
+	paramKey string
+	handlers map[string]any // method -> handler；"*" 表示不区分方法
+}
+
+func newNode() *node {
+	return &node{static: map[string]*node{}, handlers: map[string]any{}}
+}
+
+// Tree 是一个按方法隔离的路由树。
+type Tree struct {
+	root *node
+}
+
+// New 创建一棵空树。
+func New() *Tree { return &Tree{root: newNode()} }
+
+// Add 注册一条路由。path 支持 /user/:id 形式。
+func (t *Tree) Add(method, path string, handler any) {
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+
+	cur := t.root
+	for {
+		seg, rest := nextSeg(path)
+		if seg == "" {
+			break
+		}
+		path = rest
+
+		if seg[0] == ':' {
+			if cur.param == nil {
+				cur.param = newNode()
+				cur.paramKey = seg[1:]
+			}
+			cur = cur.param
+			continue
+		}
+		child, ok := cur.static[seg]
+		if !ok {
+			child = newNode()
+			cur.static[seg] = child
+		}
+		cur = child
+	}
+	cur.handlers[method] = handler
+}
+
+// Match 返回命中的 handler、路径变量与是否命中。
+// 无参数路由时 vars 为 nil，不产生分配。
+func (t *Tree) Match(method, path string) (any, map[string]string, bool) {
+	var vars map[string]string
+	n, ok := t.walk(t.root, path, &vars)
+	if !ok {
+		return nil, nil, false
+	}
+	if h, ok := n.handlers[method]; ok {
+		return h, vars, true
+	}
+	if h, ok := n.handlers["*"]; ok {
+		return h, vars, true
+	}
+	return nil, nil, false
+}
+
+func (t *Tree) walk(n *node, path string, vars *map[string]string) (*node, bool) {
+	seg, rest := nextSeg(path)
+
+	if seg == "" {
+		// 路径已消费完，且当前节点注册过 handler 才算命中
+		return n, len(n.handlers) > 0
+	}
+
+	// 静态段优先，保证 /user/list 不会被 /user/:id 抢走
+	if child, ok := n.static[seg]; ok {
+		if found, ok := t.walk(child, rest, vars); ok {
+			return found, true
+		}
+	}
+
+	// 参数段兜底
+	if n.param != nil {
+		prev, had := "", false
+		if *vars != nil {
+			prev, had = (*vars)[n.paramKey]
+		}
+		if *vars == nil {
+			*vars = make(map[string]string, 2)
+		}
+		(*vars)[n.paramKey] = seg
+
+		if found, ok := t.walk(n.param, rest, vars); ok {
+			return found, true
+		}
+
+		if had {
+			(*vars)[n.paramKey] = prev
+		} else {
+			delete(*vars, n.paramKey)
+		}
+	}
+
+	return nil, false
+}
+
+// nextSeg 取出第一段与剩余路径。
+// 用切片而非 strings.Split，避免为每个请求分配一个切片。
+func nextSeg(path string) (seg, rest string) {
+	if path != "" && path[0] == '/' {
+		path = path[1:]
+	}
+	if path == "" {
+		return "", ""
+	}
+	if i := strings.IndexByte(path, '/'); i >= 0 {
+		return path[:i], path[i:]
+	}
+	return path, ""
+}

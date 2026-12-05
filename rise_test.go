@@ -1,0 +1,211 @@
+package rise_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	rise "github.com/baibanser/risego-framework"
+)
+
+// S4：响应协商。控制器返回什么，框架就输出什么。
+func TestNegotiate(t *testing.T) {
+	type payload struct {
+		Name string `json:"name"`
+	}
+
+	cases := []struct {
+		name       string
+		in         any
+		wantStatus int
+		wantType   string
+		wantBody   string
+	}{
+		{"nil → 204", nil, 204, "", ""},
+		{"字符串 → HTML", "hello", 200, rise.TypeHTML, "hello"},
+		{"结构体 → JSON", payload{Name: "a"}, 200, rise.TypeJSON, `{"name":"a"}`},
+		{"map → JSON", map[string]any{"a": 1}, 200, rise.TypeJSON, `{"a":1}`},
+		{"切片 → JSON", []int{1, 2}, 200, rise.TypeJSON, `[1,2]`},
+		{"字节 → 二进制", []byte("raw"), 200, rise.TypeBin, "raw"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			resp, err := rise.Negotiate(c.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Status != c.wantStatus {
+				t.Fatalf("状态码 want %d got %d", c.wantStatus, resp.Status)
+			}
+			if c.wantType != "" && resp.ContentType != c.wantType {
+				t.Fatalf("Content-Type want %s got %s", c.wantType, resp.ContentType)
+			}
+			if string(resp.Body) != c.wantBody {
+				t.Fatalf("body want %q got %q", c.wantBody, string(resp.Body))
+			}
+		})
+	}
+}
+
+// 显式返回 *Response 时，协商不干预。
+func TestNegotiateResponsePassthrough(t *testing.T) {
+	custom := rise.JSON(map[string]any{"ok": true}, 201)
+	got, err := rise.Negotiate(custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != custom {
+		t.Fatal("应原样返回 *Response")
+	}
+}
+
+// S3：控制器反射注册 + 调度。
+type UserController struct {
+	prefix string
+}
+
+func (c *UserController) Index(ctx *rise.Context) (any, error) {
+	return "index page", nil
+}
+
+func (c *UserController) Read(ctx *rise.Context) (any, error) {
+	return map[string]any{"action": "read", "id": ctx.InputString("id")}, nil
+}
+
+func (c *UserController) Save(ctx *rise.Context) (any, error) {
+	return nil, rise.Abort(400, "name required")
+}
+
+func (c *UserController) UserInfo(ctx *rise.Context) any {
+	return map[string]any{"action": "user_info"}
+}
+
+// 签名不合法的方法应被忽略，而不是运行期炸掉。
+func (c *UserController) Helper(a int) int { return a }
+
+func newApp() *rise.App {
+	app := rise.New()
+	app.Controller("/user", &UserController{})
+	app.Get("/ping", func(c *rise.Context) (any, error) { return "pong", nil })
+	app.Get("/user/:id", func(c *rise.Context) (any, error) {
+		return map[string]any{"id": c.Param("id")}, nil
+	})
+	return app
+}
+
+func do(app http.Handler, method, path string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, req)
+	return w
+}
+
+func TestControllerRouting(t *testing.T) {
+	app := newApp()
+
+	cases := []struct {
+		path string
+		code int
+		body string
+	}{
+		{"/user", 200, "index page"},
+		{"/user/index", 200, "index page"},
+		{"/user/read?id=7", 200, `{"action":"read","id":"7"}`},
+		{"/user/save", 400, `{"code":400,"msg":"name required"}`},
+		{"/user/user_info", 200, `{"action":"user_info"}`},
+	}
+
+	for _, c := range cases {
+		t.Run(c.path, func(t *testing.T) {
+			w := do(app, http.MethodGet, c.path)
+			if w.Code != c.code {
+				t.Fatalf("状态码 want %d got %d body=%s", c.code, w.Code, w.Body.String())
+			}
+			if strings.TrimSpace(w.Body.String()) != c.body {
+				t.Fatalf("body want %q got %q", c.body, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestRouteParam(t *testing.T) {
+	app := newApp()
+	w := do(app, http.MethodGet, "/user/42")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"42"`) {
+		t.Fatalf("路径参数未生效: code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestRouteNotFound(t *testing.T) {
+	app := newApp()
+	w := do(app, http.MethodGet, "/nope")
+	if w.Code != 404 {
+		t.Fatalf("期望 404，实际 %d", w.Code)
+	}
+}
+
+func TestMissRoute(t *testing.T) {
+	app := rise.New()
+	app.Miss(func(c *rise.Context) (any, error) {
+		return map[string]any{"miss": true}, nil
+	})
+	w := do(app, http.MethodGet, "/anything")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "miss") {
+		t.Fatalf("MISS 路由未生效: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 中间件顺序：先注册的先执行，且能在 handler 前后插入逻辑。
+func TestMiddlewareOrder(t *testing.T) {
+	var trace []string
+
+	app := rise.New()
+	app.Use(func(c *rise.Context, next rise.Next) error {
+		trace = append(trace, "before-1")
+		err := next()
+		trace = append(trace, "after-1")
+		return err
+	})
+	app.Use(func(c *rise.Context, next rise.Next) error {
+		trace = append(trace, "before-2")
+		err := next()
+		trace = append(trace, "after-2")
+		return err
+	})
+	app.Get("/x", func(c *rise.Context) (any, error) {
+		trace = append(trace, "handler")
+		return "ok", nil
+	})
+
+	do(app, http.MethodGet, "/x")
+
+	want := []string{"before-1", "before-2", "handler", "after-2", "after-1"}
+	if len(trace) != len(want) {
+		t.Fatalf("want %v got %v", want, trace)
+	}
+	for i := range want {
+		if trace[i] != want[i] {
+			t.Fatalf("中间件顺序错误\nwant %v\n got %v", want, trace)
+		}
+	}
+}
+
+func TestGroupMiddleware(t *testing.T) {
+	app := rise.New()
+	app.Group("/admin", func(g *rise.Group) {
+		g.Use(func(c *rise.Context, next rise.Next) error {
+			return rise.Abort(401, "auth required")
+		})
+		g.Get("/dashboard", func(c *rise.Context) (any, error) { return "ok", nil })
+	})
+	app.Get("/public", func(c *rise.Context) (any, error) { return "ok", nil })
+
+	if w := do(app, http.MethodGet, "/admin/dashboard"); w.Code != 401 {
+		t.Fatalf("分组中间件未生效: %d", w.Code)
+	}
+	if w := do(app, http.MethodGet, "/public"); w.Code != 200 {
+		t.Fatalf("分组外路由不应受影响: %d", w.Code)
+	}
+}

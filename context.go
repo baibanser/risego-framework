@@ -1,0 +1,274 @@
+package rise
+
+import (
+	"encoding/json"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+)
+
+// Handler 是控制器方法与路由闭包的统一签名。
+// 返回 (any, error)：any 交给 Negotiate 协商，error 交给统一异常处理器。
+type Handler func(c *Context) (any, error)
+
+// Next 是中间件的后续链路。
+type Next func() error
+
+// Middleware 是中间件签名：可以返回 error，由框架统一转成响应。
+type Middleware func(c *Context, next Next) error
+
+// Context 是请求上下文，替代 ThinkPHP 的 $this->request 与 Request 门面。
+//
+// 一次请求一个实例，从 sync.Pool 取用，请求结束归还。
+// 它是唯一持有请求级状态的对象——这是并发安全的前提。
+type Context struct {
+	*http.Request
+	Writer http.ResponseWriter
+
+	routeVars map[string]string // 路由变量（最高优先级）
+	values    map[string]any    // 请求级共享数据（中间件传值）
+
+	once    sync.Once
+	query   url.Values
+	body    map[string]any
+	fileErr error
+}
+
+// NewContext 构造一个请求上下文。
+func NewContext(w http.ResponseWriter, r *http.Request) *Context {
+	return &Context{Request: r, Writer: w}
+}
+
+// reset 在复用前清空所有请求级状态，防止跨请求泄漏。
+func (c *Context) reset(w http.ResponseWriter, r *http.Request) {
+	c.Request = r
+	c.Writer = w
+	c.routeVars = nil
+	c.values = nil
+	c.once = sync.Once{}
+	c.query = nil
+	c.body = nil
+	c.fileErr = nil
+}
+
+func (c *Context) initParams() {
+	c.once.Do(func() {
+		c.query = c.URL.Query()
+		c.body = map[string]any{}
+
+		ct, _, _ := mime.ParseMediaType(c.Header.Get("Content-Type"))
+		switch {
+		case ct == "application/json":
+			raw, err := io.ReadAll(io.LimitReader(c.Body, 8<<20))
+			if err != nil {
+				c.fileErr = err
+				return
+			}
+			if len(raw) == 0 {
+				return
+			}
+			if err := json.Unmarshal(raw, &c.body); err != nil {
+				c.fileErr = err
+			}
+		case ct == "application/x-www-form-urlencoded" || ct == "multipart/form-data":
+			if err := c.ParseForm(); err != nil {
+				c.fileErr = err
+				return
+			}
+			for k, vs := range c.PostForm {
+				if len(vs) > 0 {
+					c.body[k] = vs[len(vs)-1]
+				}
+			}
+		}
+	})
+}
+
+// SetRouteVars 由路由层调用，注入路径变量。
+func (c *Context) SetRouteVars(vars map[string]string) {
+	c.routeVars = vars
+}
+
+// Param 取路由变量（对应 ThinkPHP 的 $request->route()）。
+func (c *Context) Param(name string) string {
+	if c.routeVars == nil {
+		return ""
+	}
+	return c.routeVars[name]
+}
+
+// Query 取 URL 查询参数。
+func (c *Context) Query(key string, def ...string) string {
+	c.initParams()
+	if vs, ok := c.query[key]; ok && len(vs) > 0 {
+		return vs[0]
+	}
+	if len(def) > 0 {
+		return def[0]
+	}
+	return ""
+}
+
+// Post 取请求体参数。
+func (c *Context) Post(key string, def ...any) any {
+	c.initParams()
+	if v, ok := c.body[key]; ok {
+		return v
+	}
+	if len(def) > 0 {
+		return def[0]
+	}
+	return nil
+}
+
+// All 返回合并后的全部参数，优先级与 ThinkPHP 一致：
+//
+//	路径变量 < URL 查询 < 请求体 < 路由变量
+func (c *Context) All() map[string]any {
+	c.initParams()
+	out := make(map[string]any, len(c.query)+len(c.body)+len(c.routeVars))
+	for k, vs := range c.query {
+		if len(vs) > 0 {
+			out[k] = vs[0]
+		}
+	}
+	for k, v := range c.body {
+		out[k] = v
+	}
+	for k, v := range c.routeVars {
+		out[k] = v
+	}
+	return out
+}
+
+// Input 对应 ThinkPHP 的 input()：按优先级取任意来源的参数。
+//
+//	c.Input("id")        // 拿不到返回 nil
+//	c.Input("page", 1)   // 带默认值
+func (c *Context) Input(key string, def ...any) any {
+	if v, ok := c.All()[key]; ok {
+		return v
+	}
+	if len(def) > 0 {
+		return def[0]
+	}
+	return nil
+}
+
+// InputString 是 Input 的字符串快捷方式。
+func (c *Context) InputString(key string, def ...string) string {
+	if v, ok := c.All()[key]; ok {
+		return toStr(v)
+	}
+	if len(def) > 0 {
+		return def[0]
+	}
+	return ""
+}
+
+// InputInt 是 Input 的整数快捷方式。
+func (c *Context) InputInt(key string, def ...int) int {
+	if v, ok := c.All()[key]; ok {
+		switch n := v.(type) {
+		case float64:
+			return int(n)
+		case int:
+			return n
+		case int64:
+			return int(n)
+		case string:
+			var out int
+			for _, r := range n {
+				if r < '0' || r > '9' {
+					break
+				}
+				out = out*10 + int(r-'0')
+			}
+			return out
+		}
+	}
+	if len(def) > 0 {
+		return def[0]
+	}
+	return 0
+}
+
+// Set 在请求级共享数据（中间件向下传值，对应 ThinkPHP 的 $request->bind）。
+func (c *Context) Set(key string, v any) {
+	if c.values == nil {
+		c.values = map[string]any{}
+	}
+	c.values[key] = v
+}
+
+// Get 读取请求级共享数据。
+func (c *Context) Get(key string) (any, bool) {
+	v, ok := c.values[key]
+	return v, ok
+}
+
+// IsPost 判断是否 POST 请求。
+func (c *Context) IsPost() bool { return c.Method == http.MethodPost }
+
+// IsGet 判断是否 GET 请求。
+func (c *Context) IsGet() bool { return c.Method == http.MethodGet }
+
+// IsAjax 判断是否 AJAX 请求（对应 ThinkPHP 的 isAjax + _ajax 伪装）。
+func (c *Context) IsAjax() bool {
+	if c.Header.Get("X-Requested-With") == "XMLHttpRequest" {
+		return true
+	}
+	return c.Query("_ajax") == "1"
+}
+
+// Header 取请求头。http.Request 有同名字段，这里提供便捷方法。
+func (c *Context) HeaderOf(key string) string { return c.Header.Get(key) }
+
+// IP 取客户端 IP。
+func (c *Context) IP() string {
+	if xff := c.Header.Get("X-Forwarded-For"); xff != "" {
+		if i := strings.IndexByte(xff, ','); i > 0 {
+			return strings.TrimSpace(xff[:i])
+		}
+		return strings.TrimSpace(xff)
+	}
+	host, _, err := net.SplitHostPort(c.RemoteAddr)
+	if err != nil {
+		return c.RemoteAddr
+	}
+	return host
+}
+
+// JSON 直接返回 JSON 响应。
+func (c *Context) JSON(v any, code ...int) (*Response, error) { return JSON(v, code...), nil }
+
+// String 直接返回 HTML 字符串响应。
+func (c *Context) String(s string) (*Response, error) { return HTML(s), nil }
+
+// Redirect 直接返回重定向。
+func (c *Context) Redirect(url string, code ...int) (*Response, error) {
+	return Redirect(url, code...), nil
+}
+
+func toStr(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	case json.Number:
+		return x.String()
+	default:
+		b, _ := json.Marshal(v)
+		if len(b) > 0 && b[0] == '"' {
+			var s string
+			_ = json.Unmarshal(b, &s)
+			return s
+		}
+		return string(b)
+	}
+}
