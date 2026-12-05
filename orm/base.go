@@ -40,7 +40,8 @@ type Base struct {
 	visible  map[string]bool // 输出时只保留的列
 	appended []string        // 输出时追加的虚拟字段
 
-	relations map[string]any // 预载/惰性加载的关联缓存
+	relations map[string]any   // 预载/惰性加载的关联缓存
+	counts    map[string]int64 // WithCount 的统计结果
 }
 
 // SoftDeletes 嵌入后即获得软删除能力。
@@ -76,6 +77,19 @@ func (b *Base) setRelation(name string, v any) {
 		b.relations = map[string]any{}
 	}
 	b.relations[name] = v
+}
+
+// setCount 记录关联统计结果。
+func (b *Base) setCount(name string, n int64) {
+	if b.counts == nil {
+		b.counts = map[string]int64{}
+	}
+	b.counts[name] = n
+}
+
+// Count 返回 WithCount 统计到的关联条数；未统计时为 0。
+func (b *Base) Count(name string) int64 {
+	return b.counts[strings.ToLower(name)]
 }
 
 // Exists 报告这条记录是否已存在于数据库。

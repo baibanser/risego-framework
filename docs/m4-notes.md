@@ -288,3 +288,113 @@ Go 拿不到"调用该方法时的字段名"，无法像 TP 那样靠方法名 `
 | 循环 `u.Posts().Get()` | 每个用户一次 | **4**（1 + 3） |
 
 不是"应该更快"，是**断言了具体次数**——以后谁把预载改坏了，这条测试会立刻失败。
+
+---
+
+## 九、关联补齐（第五批）
+
+已实现全部 7 类：
+
+| 关联 | 形态 | 查询次数（预载） |
+|---|---|---|
+| `HasOne` | 父表主键 → 子表外键 | 2 |
+| `HasMany` | 同上 | 2 |
+| `BelongsTo` | 父表外键 → 对端表主键 | 2 |
+| `BelongsToMany` | 中间表（父, 子） | **3** |
+| `HasManyThrough` | 父 → 中间表 → 目标表 | **3** |
+| `MorphOne` | `xxx_id` + `xxx_type` | 2 |
+| `MorphMany` | 同上 | 2 |
+
+### 9.1 多对多：不用 JOIN
+
+```go
+func (u *User) Roles() *orm.BelongsToMany[Role] {
+	return orm.BelongsToManyOf[Role](u, "roles", "user_role", "user_id", "role_id")
+}
+```
+
+预载走三段：父表 → `WHERE user_id IN (...)` → 角色表 `WHERE id IN (...)`，然后在内存里按
+「子 ID → 父键列表」反向分桶（一个子可能属于多个父）。
+
+不用 JOIN 的原因：`db.Query` 目前没有 join 能力，硬加会引入列名前缀、结果去重、嵌套映射
+一整套复杂度。3 次索引查询在绝大多数场景下比一条 JOIN 更便宜，且代码简单得多。
+
+代价：中间表的附加列（`withPivot`，比如 `created_at`、`sort`）暂不支持。需要时用
+`db.Table(conn, "user_role")` 直接查——这比塞进关联 API 更清楚。
+
+### 9.2 通过关联：两段查询
+
+```go
+func (u *User) Comments() *orm.HasManyThrough[Comment] {
+	return orm.HasManyThroughOf[Comment](u, "comments", "post", "user_id", "post_id")
+}
+```
+
+`user → post（user_id） → comment（post_id）`。预载时先拿中间表的所有 `(user_id, post_id)`，
+再一次性查 comment，最后按 `post_id → user_id` 映射回各个用户。
+
+### 9.3 多态：MorphOne / MorphMany 做了，MorphTo 故意不做
+
+```go
+func (p *Post) Notes() *orm.MorphMany[Note] {
+	return orm.MorphManyOf[Note](p, "notes", "commentable")
+}
+// 子表需要 commentable_id + commentable_type
+// type 值 = 父模型的表名（post / video …）
+```
+
+**`MorphTo` 没有实现，而且是有意的。**
+
+TP 里 `$comment->commentable` 会根据 `commentable_type` 动态返回 Post 或 Video 对象。
+Go 做不到：`MorphToOf[T]` 的 `T` 在编译期就固定了，运行期无法切换。如果硬做，返回值只能是
+`any`，调用方要写类型断言——这比直接写两个 `BelongsTo` 更不安全：
+
+```go
+// 推荐写法：类型明确，编译期可查
+func (c *Comment) Post() *orm.BelongsTo[Post] {
+	return orm.BelongsToOf[Post](c, "post", "commentable_id", "id")
+}
+```
+
+这是 L2 级形变（语义可保留，形态必须变），已记入迁移指南。用一个返回 `any` 的 API
+去模拟"动态类型"，是把 PHP 的弱类型泄漏到 Go 里——不要做。
+
+### 9.4 嵌套预载
+
+```go
+orm.Of[User](conn).With("posts.comments").Select()
+```
+
+`With` 的字符串被解析成一棵树，每一层仍是一次 `IN` 查询：
+
+| 层级 | 查询 |
+|---|---|
+| users | 1 |
+| posts | 1 |
+| comments | 1 |
+| 合计 | **3** |
+
+测试里用 `countingConn` 断言了这个次数。任意深度都支持。
+
+嵌套层的关联名校验发生在**预载时**（需要先有父数据才能知道下一层的模型类型），
+所以空结果集时拼错名字不会报错——这是已知限制，写在测试注释里。
+
+### 9.5 WithCount
+
+```go
+users, _ := orm.Of[User](conn).WithCount("posts").Select()
+users[0].Count("posts")        // 2
+users[0].ToMap()["posts_count"] // 2
+```
+
+实现是一次 `GROUP BY fk` 查询，不需要加载子记录本身。`ToMap` 自动输出 `关联名_count`。
+
+`BelongsTo` 的 count 恒为 1/0（语义上没必要统计），`HasOne`/`MorphOne` 也归一到 0/1。
+
+### 9.6 一个漏掉的字段
+
+`WithCount` 第一版报 `db: table not set`：`relationCore.childTable` 从来没被赋值——
+之前所有预载都通过 `Of[T](conn)` 自行推导表名，所以从没暴露。加了 `childTableOf[T]()` 在
+构造时填上。
+
+教训：**结构体字段"看起来总会有人填"的时候，往往没人填**。新代码第一次用上它的时候就炸了。

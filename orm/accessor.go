@@ -79,6 +79,11 @@ func (b *Base) ToMap() map[string]any {
 		out[f.Column] = b.attrOf(rv, mt, f)
 	}
 
+	// WithCount 的统计字段：posts → posts_count
+	for name, n := range b.counts {
+		out[name+"_count"] = n
+	}
+
 	for _, col := range b.appended {
 		if b.hidden[col] {
 			continue

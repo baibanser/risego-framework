@@ -21,9 +21,13 @@ type RelationKind string
 
 // 支持的关联类型。
 const (
-	KindHasOne    RelationKind = "has_one"
-	KindHasMany   RelationKind = "has_many"
-	KindBelongsTo RelationKind = "belongs_to"
+	KindHasOne         RelationKind = "has_one"
+	KindHasMany        RelationKind = "has_many"
+	KindBelongsTo      RelationKind = "belongs_to"
+	KindBelongsToMany  RelationKind = "belongs_to_many"
+	KindHasManyThrough RelationKind = "has_many_through"
+	KindMorphOne       RelationKind = "morph_one"
+	KindMorphMany      RelationKind = "morph_many"
 )
 
 // relationCore 是所有关联描述符的公共部分。
@@ -37,6 +41,21 @@ type relationCore struct {
 	lk         string // 本表的关联列
 	parentKey  string // 父对象上用于取值的列
 	childTable string
+
+	// 多对多：中间表
+	pivotTable   string
+	pivotLocal   string // 中间表指向父的列
+	pivotForeign string // 中间表指向子的列
+
+	// 通过关联：中间模型
+	throughTable      string
+	throughLocalKey   string // 中间表指向父的列
+	throughForeignKey string // 子表指向中间表的列
+
+	// 多态
+	morphIDCol   string // 例如 commentable_id
+	morphTypeCol string // 例如 commentable_type
+	morphValue   string // 父模型的类型标识
 }
 
 // Name 返回关联名（小写，用于 With 与缓存）。
@@ -73,7 +92,9 @@ type HasMany[T any] struct{ relationCore }
 
 // HasManyOf 创建一对多关联描述符。
 func HasManyOf[T any](owner any, name, foreignKey, localKey string) *HasMany[T] {
-	return &HasMany[T]{newCore(owner, name, KindHasMany, foreignKey, localKey)}
+	core := newCore(owner, name, KindHasMany, foreignKey, localKey)
+	core.childTable = childTableOf[T]()
+	return &HasMany[T]{core}
 }
 
 // Get 返回关联的子记录。已预载时直接读缓存，不再查询。
@@ -142,12 +163,19 @@ func (r *HasMany[T]) preload(parents []any) error {
 	return nil
 }
 
+// count 返回每个父对象的关联条数。
+func (r *HasMany[T]) count(parents []any) (map[string]int64, error) {
+	return countByForeign(r.conn, r.childTable, r.fk, parents, r.parentKey)
+}
+
 // HasOne 声明一对一关联。
 type HasOne[T any] struct{ relationCore }
 
 // HasOneOf 创建一对一关联描述符。
 func HasOneOf[T any](owner any, name, foreignKey, localKey string) *HasOne[T] {
-	return &HasOne[T]{newCore(owner, name, KindHasOne, foreignKey, localKey)}
+	core := newCore(owner, name, KindHasOne, foreignKey, localKey)
+	core.childTable = childTableOf[T]()
+	return &HasOne[T]{core}
 }
 
 // Get 返回关联的单条记录；不存在时返回 (nil, nil)。
@@ -209,6 +237,20 @@ func (r *HasOne[T]) preload(parents []any) error {
 	return nil
 }
 
+// count 对一对一关联返回 0 或 1。
+func (r *HasOne[T]) count(parents []any) (map[string]int64, error) {
+	counts, err := countByForeign(r.conn, r.childTable, r.fk, parents, r.parentKey)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range counts {
+		if v > 1 {
+			counts[k] = 1
+		}
+	}
+	return counts, nil
+}
+
 // BelongsTo 声明从属关联（子表持有外键）。
 //
 //	func (p *Post) User() *orm.BelongsTo[User] {
@@ -218,7 +260,9 @@ type BelongsTo[T any] struct{ relationCore }
 
 // BelongsToOf 创建从属关联描述符。
 func BelongsToOf[T any](owner any, name, foreignKey, localKey string) *BelongsTo[T] {
-	return &BelongsTo[T]{newCore(owner, name, KindBelongsTo, foreignKey, localKey)}
+	core := newCore(owner, name, KindBelongsTo, foreignKey, localKey)
+	core.childTable = childTableOf[T]()
+	return &BelongsTo[T]{core}
 }
 
 // Get 返回关联的父记录。
@@ -277,7 +321,24 @@ func (r *BelongsTo[T]) preload(parents []any) error {
 	return nil
 }
 
+// count 从属关联对每个父对象最多 1 条。
+func (r *BelongsTo[T]) count(parents []any) (map[string]int64, error) {
+	out := make(map[string]int64, len(parents))
+	for _, p := range parents {
+		if r.localValue(p) != nil {
+			out[fmt.Sprint(r.localValue(p))] = 1
+		}
+	}
+	return out, nil
+}
+
 // ── 内部 ────────────────────────────────────────────────────────────
+
+// childTableOf 推断关联目标的表名。
+func childTableOf[T any]() string {
+	var zero T
+	return metaOf(reflect.TypeOf(zero)).Table
+}
 
 func newCore(owner any, name string, kind RelationKind, foreignKey, localKey string) relationCore {
 	if localKey == "" {
@@ -328,6 +389,101 @@ func baseOf(owner any) *Base {
 	}
 	b, _ := rv.Field(mt.BaseIndex).Addr().Interface().(*Base)
 	return b
+}
+
+// counter 是关联描述符的内部协议：批量统计条数并写回父对象。
+type counter interface {
+	countInto(parents []any, name string) error
+}
+
+// attachCounts 把「父键 → 条数」写回每个父对象。
+func attachCounts(parents []any, parentKey, name string, counts map[string]int64) {
+	for _, p := range parents {
+		k := fmt.Sprint(fieldOf(p, parentKey))
+		if b := baseOf(p); b != nil {
+			b.setCount(name, counts[k])
+		}
+	}
+}
+
+// countInto 统计一对多关联。
+func (r *HasMany[T]) countInto(parents []any, name string) error {
+	counts, err := r.count(parents)
+	if err != nil {
+		return err
+	}
+	attachCounts(parents, r.parentKey, name, counts)
+	return nil
+}
+
+// countInto 统计一对一关联。
+func (r *HasOne[T]) countInto(parents []any, name string) error {
+	counts, err := r.count(parents)
+	if err != nil {
+		return err
+	}
+	attachCounts(parents, r.parentKey, name, counts)
+	return nil
+}
+
+// countInto 统计从属关联。
+func (r *BelongsTo[T]) countInto(parents []any, name string) error {
+	counts, err := r.count(parents)
+	if err != nil {
+		return err
+	}
+	attachCounts(parents, r.parentKey, name, counts)
+	return nil
+}
+
+// countByForeign 按外键分组统计：一次 SQL 拿到所有父对象的条数。
+func countByForeign(conn db.Conn, table, fk string, parents []any, parentKey string) (map[string]int64, error) {
+	keys, err := parentKeys(parents, parentKey)
+	if err != nil || len(keys) == 0 {
+		return map[string]int64{}, err
+	}
+
+	rows, err := db.Table(conn, table).
+		Field(fk).
+		Field(`COUNT(*) AS "__cnt"`).
+		WhereIn(fk, keys).
+		Group(fk).
+		Select()
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[string]int64, len(rows))
+	for _, row := range rows {
+		if n, ok := toInt64OK(row["__cnt"]); ok {
+			out[fmt.Sprint(row[fk])] = n
+		}
+	}
+	return out, nil
+}
+
+// toInt64OK 把计数结果转成 int64。
+func toInt64OK(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return x, true
+	case int:
+		return int64(x), true
+	case int32:
+		return int64(x), true
+	case float64:
+		return int64(x), true
+	case []byte:
+		var n int64
+		for _, b := range x {
+			if b < '0' || b > '9' {
+				return 0, false
+			}
+			n = n*10 + int64(b-'0')
+		}
+		return n, true
+	}
+	return 0, false
 }
 
 // fieldOf 按列名读取模型字段值。

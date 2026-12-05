@@ -23,10 +23,11 @@ type Model[T any] struct {
 	q    *db.Query
 	meta *meta
 
-	hidden   []string
-	visible  []string
-	appended []string
-	with     []string
+	hidden    []string
+	visible   []string
+	appended  []string
+	with      []string
+	withCount []string
 }
 
 // Of 创建绑定到某个模型的查询入口。
@@ -164,17 +165,114 @@ func (m *Model[T]) Append(columns ...string) *Model[T] {
 // With 预载关联（对应 ThinkPHP 的 with()）。
 //
 //	orm.Of[User](conn).With("posts").Select()
+//	orm.Of[User](conn).With("posts.comments").Select()   // 嵌套
 //
-// 预载会用「一次 IN 查询 + 分桶回填」替代逐条查询，避免 N+1。
-// 目前支持单层关联；嵌套（"posts.comments"）留待后续。
+// 预载用「一次 IN 查询 + 分桶回填」替代逐条查询，避免 N+1。
 func (m *Model[T]) With(names ...string) *Model[T] {
 	n := *m
 	n.with = append(append([]string{}, m.with...), names...)
 	return &n
 }
 
+// WithCount 统计关联条数，结果写入 `关联名_count`（对应 ThinkPHP 的 withCount）。
+//
+//	orm.Of[User](conn).WithCount("posts").Select()
+//	u.Count("posts")        // 条数
+//	u.ToMap()["posts_count"] // 输出时自动带上
+func (m *Model[T]) WithCount(names ...string) *Model[T] {
+	n := *m
+	n.withCount = append(append([]string{}, m.withCount...), names...)
+	return &n
+}
+
 // ToSQL 返回当前查询生成的 SQL（对应 fetchSql）。
 func (m *Model[T]) ToSQL() (string, []any) { return m.q.ToSQL() }
+
+// Count 返回满足条件的行数。
+func (m *Model[T]) Count() (int64, error) { return m.q.Count() }
+
+// Paginate 分页查询（对应 ThinkPHP 的 paginate）。
+//
+//	page, err := orm.Of[User](conn).Where("status", 1).Paginate(cur, 15)
+//	page.WithContext(c.URL.Path, c.URL.Query())
+//	return page.ToMap()   // 或 page.HTML()
+func (m *Model[T]) Paginate(current, size int) (*paginate.Page[*T], error) {
+	if current <= 0 {
+		current = 1
+	}
+	if size <= 0 {
+		size = 15
+	}
+
+	total, err := m.Count()
+	if err != nil {
+		return nil, err
+	}
+
+	items, err := m.Limit(size, (current-1)*size).Select()
+	if err != nil {
+		return nil, err
+	}
+
+	return paginate.New(items, total, current, size), nil
+}
+
+// Create 插入一条记录并回填主键。
+//
+// 与实例方法 Save() 走同一条路径，因此模型事件（before_insert 等）同样会触发。
+func (m *Model[T]) Create(ptr *T) error {
+	if ptr == nil {
+		return errNilModel
+	}
+
+	rv := reflect.ValueOf(ptr).Elem()
+	mt := metaOf(rv.Type())
+
+	if mt.BaseIndex >= 0 {
+		bindBase(rv, mt, m.conn, false, nil)
+		b, _ := rv.Field(mt.BaseIndex).Addr().Interface().(*Base)
+		return b.insert(rv, mt)
+	}
+
+	// 没有嵌入 Base 的模型也能插入，只是拿不到实例方法
+	return (&Base{owner: ptr, conn: m.conn}).insert(rv, mt)
+}
+
+// Update 按主键更新整行（低层操作，不触发事件；需要事件请用 Save）。
+func (m *Model[T]) Update(ptr *T) (int64, error) {
+	if ptr == nil {
+		return 0, errNilModel
+	}
+
+	rv := reflect.ValueOf(ptr).Elem()
+	mt := metaOf(rv.Type())
+	if mt.PKIndex < 0 {
+		return 0, errNoPrimaryKey
+	}
+
+	pkVal := rv.Field(mt.PKIndex).Interface()
+	data, err := extractData(rv, mt, true)
+	if err != nil {
+		return 0, err
+	}
+	return m.q.Table(mt.Table).Where(mt.PK, pkVal).Update(data)
+}
+
+// Delete 按主键删除（物理删除，不走软删除；软删除请用实例方法 Delete）。
+func (m *Model[T]) Delete(ptr *T) (int64, error) {
+	if ptr == nil {
+		return 0, errNilModel
+	}
+
+	rv := reflect.ValueOf(ptr).Elem()
+	mt := metaOf(rv.Type())
+	if mt.PKIndex < 0 {
+		return 0, errNoPrimaryKey
+	}
+
+	pkVal := rv.Field(mt.PKIndex).Interface()
+	return m.q.Table(mt.Table).Where(mt.PK, pkVal).Delete()
+}
 
 // Find 返回第一条记录，不存在时返回 (nil, nil)，与 ThinkPHP 的 find() 一致。
 //
@@ -221,19 +319,28 @@ func (m *Model[T]) Select() ([]*T, error) {
 	return out, nil
 }
 
-// applyWith 批量预载关联。
+// withNode 是 With 解析后的树节点，支持任意深度嵌套。
+type withNode struct {
+	name     string
+	children []*withNode
+}
+
+// applyWith 批量预载关联（含嵌套）并统计条数。
 func (m *Model[T]) applyWith(rows []*T) error {
-	if len(m.with) == 0 {
+	if len(m.with) == 0 && len(m.withCount) == 0 {
 		return nil
 	}
 
-	// 先校验关联名：即使结果为空也要报错，否则拼错名字永远发现不了
 	var zero T
 	mt := metaOf(reflect.TypeOf(zero))
-	for _, name := range m.with {
-		if strings.Contains(name, ".") {
-			return fmt.Errorf("orm: nested with(%q) is not supported yet", name)
-		}
+
+	nodes, err := parseWith(m.with, mt)
+	if err != nil {
+		return err
+	}
+
+	// 关联名必须存在——即使结果为空也要报错，否则拼错名字永远发现不了
+	for _, name := range m.withCount {
 		if _, ok := mt.Relations[strings.ToLower(name)]; !ok {
 			return fmt.Errorf("orm: relation %q not found on %s", name, mt.Table)
 		}
@@ -242,107 +349,169 @@ func (m *Model[T]) applyWith(rows []*T) error {
 	if len(rows) == 0 {
 		return nil
 	}
+
 	parents := make([]any, len(rows))
 	for i, r := range rows {
 		parents[i] = r
 	}
 
-	first := reflect.ValueOf(rows[0])
-	for _, name := range m.with {
-		idx := mt.Relations[strings.ToLower(name)]
-
-		out := first.Method(idx).Call(nil)
-		desc, ok := out[0].Interface().(preloader)
-		if !ok {
-			return fmt.Errorf("orm: %q is not a preloadable relation", name)
+	for _, node := range nodes {
+		if err := preloadNode(parents, node); err != nil {
+			return err
 		}
-		if err := desc.preload(parents); err != nil {
+	}
+
+	for _, name := range m.withCount {
+		if err := countNode(parents, strings.ToLower(name)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Paginate 分页查询（对应 ThinkPHP 的 paginate）。
-//
-//	page, err := orm.Of[User](conn).Where("status", 1).Paginate(cur, 15)
-//	page.WithContext(c.URL.Path, c.URL.Query())
-//	return page.ToMap()   // 或 page.HTML()
-func (m *Model[T]) Paginate(current, size int) (*paginate.Page[*T], error) {
-	if current <= 0 {
-		current = 1
-	}
-	if size <= 0 {
-		size = 15
+// parseWith 把 ["posts.comments", "profile"] 解析成树。
+func parseWith(names []string, mt *meta) ([]*withNode, error) {
+	root := &withNode{}
+
+	for _, raw := range names {
+		cur := root
+		for _, part := range strings.Split(raw, ".") {
+			part = strings.ToLower(strings.TrimSpace(part))
+			if part == "" {
+				return nil, fmt.Errorf("orm: invalid with(%q)", raw)
+			}
+
+			var next *withNode
+			for _, c := range cur.children {
+				if c.name == part {
+					next = c
+					break
+				}
+			}
+			if next == nil {
+				next = &withNode{name: part}
+				cur.children = append(cur.children, next)
+			}
+			cur = next
+		}
 	}
 
-	total, err := m.Count()
-	if err != nil {
-		return nil, err
+	for _, c := range root.children {
+		if _, ok := mt.Relations[c.name]; !ok {
+			return nil, fmt.Errorf("orm: relation %q not found on %s", c.name, mt.Table)
+		}
 	}
-
-	items, err := m.Limit(size, (current-1)*size).Select()
-	if err != nil {
-		return nil, err
-	}
-
-	return paginate.New(items, total, current, size), nil
+	return root.children, nil
 }
 
-// Count 返回满足条件的行数。
-func (m *Model[T]) Count() (int64, error) { return m.q.Count() }
-
-// Create 插入一条记录并回填主键。
-//
-// 与实例方法 Save() 走同一条路径，因此模型事件（before_insert 等）同样会触发。
-func (m *Model[T]) Create(ptr *T) error {
-	if ptr == nil {
-		return errNilModel
+// preloadNode 对同一层父对象预载一个关联，再递归处理嵌套层。
+func preloadNode(rows []any, node *withNode) error {
+	if len(rows) == 0 {
+		return nil
 	}
 
-	rv := reflect.ValueOf(ptr).Elem()
-	mt := metaOf(rv.Type())
-
-	if mt.BaseIndex >= 0 {
-		bindBase(rv, mt, m.conn, false, nil)
-		b, _ := rv.Field(mt.BaseIndex).Addr().Interface().(*Base)
-		return b.insert(rv, mt)
-	}
-
-	// 没有嵌入 Base 的模型也能插入，只是拿不到实例方法
-	return (&Base{owner: ptr, conn: m.conn}).insert(rv, mt)
-}
-
-// Update 按主键更新整行。
-func (m *Model[T]) Update(ptr *T) (int64, error) {
-	if ptr == nil {
-		return 0, errNilModel
-	}
-	rv := reflect.ValueOf(ptr).Elem()
-	mt := metaOf(rv.Type())
-	if mt.PKIndex < 0 {
-		return 0, errNoPrimaryKey
-	}
-	pkVal := rv.Field(mt.PKIndex).Interface()
-	data, err := extractData(rv, mt, true)
+	desc, mt, err := relationOf(rows[0], node.name)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return m.q.Table(mt.Table).Where(mt.PK, pkVal).Update(data)
+	_ = mt
+
+	if err := desc.preload(rows); err != nil {
+		return err
+	}
+	if len(node.children) == 0 {
+		return nil
+	}
+
+	// 收集已加载的子对象，作为下一层的父对象
+	var next []any
+	for _, p := range rows {
+		b := baseOf(p)
+		if b == nil {
+			continue
+		}
+		v, ok := b.relation(node.name)
+		if !ok {
+			continue
+		}
+		next = append(next, flattenRelation(v)...)
+	}
+	if len(next) == 0 {
+		return nil
+	}
+
+	for _, child := range node.children {
+		if err := preloadNode(next, child); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// Delete 按主键删除。
-func (m *Model[T]) Delete(ptr *T) (int64, error) {
-	if ptr == nil {
-		return 0, errNilModel
+// countNode 统计某一关联的条数并写回父对象。
+func countNode(rows []any, name string) error {
+	if len(rows) == 0 {
+		return nil
 	}
-	rv := reflect.ValueOf(ptr).Elem()
-	mt := metaOf(rv.Type())
-	if mt.PKIndex < 0 {
-		return 0, errNoPrimaryKey
+
+	desc, _, err := relationOf(rows[0], name)
+	if err != nil {
+		return err
 	}
-	pkVal := rv.Field(mt.PKIndex).Interface()
-	return m.q.Table(mt.Table).Where(mt.PK, pkVal).Delete()
+
+	c, ok := desc.(counter)
+	if !ok {
+		return fmt.Errorf("orm: withCount(%q) is not supported for this relation type", name)
+	}
+	return c.countInto(rows, name)
+}
+
+// relationOf 从父对象上取关联系描述符。
+func relationOf(parent any, name string) (preloader, *meta, error) {
+	rv := reflect.ValueOf(parent)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return nil, nil, fmt.Errorf("orm: parent must be a non-nil pointer")
+	}
+
+	mt := metaOf(rv.Elem().Type())
+	idx, ok := mt.Relations[name]
+	if !ok {
+		return nil, nil, fmt.Errorf("orm: relation %q not found on %s", name, mt.Table)
+	}
+
+	out := rv.Method(idx).Call(nil)
+	desc, ok := out[0].Interface().(preloader)
+	if !ok {
+		return nil, nil, fmt.Errorf("orm: %q is not a preloadable relation", name)
+	}
+	return desc, mt, nil
+}
+
+// flattenRelation 把关联值展开成对象列表。
+func flattenRelation(v any) []any {
+	if v == nil {
+		return nil
+	}
+
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		out := make([]any, 0, rv.Len())
+		for i := range rv.Len() {
+			item := rv.Index(i)
+			if item.Kind() == reflect.Pointer && item.IsNil() {
+				continue
+			}
+			out = append(out, item.Interface())
+		}
+		return out
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return nil
+		}
+		return []any{v}
+	}
+	return nil
 }
 
 // decode 把一行数据解码成 *T，应用类型转换与输出配置。
