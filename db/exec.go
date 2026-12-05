@@ -115,7 +115,8 @@ func (q *Query) Insert(data map[string]any) (int64, error) {
 }
 
 // InsertGetID 插入一行并返回自增主键。
-// pk 非空时生成 PostgreSQL 的 RETURNING 子句。
+//
+// 方言决定取主键的方式：PostgreSQL 走 `RETURNING`，MySQL 走 LastInsertID。
 func (q *Query) InsertGetID(data map[string]any, pk string) (int64, error) {
 	if q.buildErr != nil {
 		return 0, q.buildErr
@@ -123,19 +124,23 @@ func (q *Query) InsertGetID(data map[string]any, pk string) (int64, error) {
 	if q.conn == nil {
 		return 0, fmt.Errorf("db: connection is nil")
 	}
-	sql, args, err := q.buildInsert(data, pk)
+
+	sql, args, useQuery, err := q.buildInsert(data, pk)
 	if err != nil {
 		return 0, err
 	}
 
-	if pk != "" {
+	if useQuery {
 		rows, err := q.conn.Query(q.ctxOr(), sql, args...)
 		if err != nil {
 			return 0, err
 		}
 		defer rows.Close()
 		if !rows.Next() {
-			return 0, rows.Err()
+			if err := rows.Err(); err != nil {
+				return 0, err
+			}
+			return 0, ErrRecordNotFound
 		}
 		var id any
 		if err := rows.Scan(&id); err != nil {
@@ -164,11 +169,12 @@ func (q *Query) Update(data map[string]any) (int64, error) {
 		return 0, fmt.Errorf("db: connection is nil")
 	}
 
+	g := q.grammar()
 	keys := sortedKeys(data)
 
 	var sb strings.Builder
 	sb.WriteString("UPDATE ")
-	sb.WriteString(quoteIdent(q.table))
+	sb.WriteString(g.QuoteIdent(q.table))
 	sb.WriteString(" SET ")
 
 	var args []any
@@ -177,12 +183,13 @@ func (q *Query) Update(data map[string]any) (int64, error) {
 			sb.WriteString(", ")
 		}
 		args = append(args, data[k])
-		sb.WriteString(quoteIdent(k))
-		sb.WriteString(fmt.Sprintf(" = $%d", len(args)))
+		sb.WriteString(g.QuoteIdent(k))
+		sb.WriteString(" = ")
+		sb.WriteString(g.Placeholder(len(args)))
 	}
 
 	if len(q.wheres) > 0 {
-		s, a := renderWheres(q.wheres, len(args))
+		s, a := q.renderWheres(q.wheres, len(args))
 		sb.WriteString(" WHERE ")
 		sb.WriteString(s)
 		args = append(args, a...)
@@ -204,13 +211,14 @@ func (q *Query) Delete() (int64, error) {
 		return 0, fmt.Errorf("db: connection is nil")
 	}
 
+	g := q.grammar()
 	var sb strings.Builder
 	sb.WriteString("DELETE FROM ")
-	sb.WriteString(quoteIdent(q.table))
+	sb.WriteString(g.QuoteIdent(q.table))
 
 	var args []any
 	if len(q.wheres) > 0 {
-		s, a := renderWheres(q.wheres, 0)
+		s, a := q.renderWheres(q.wheres, 0)
 		sb.WriteString(" WHERE ")
 		sb.WriteString(s)
 		args = a
@@ -223,30 +231,30 @@ func (q *Query) Delete() (int64, error) {
 	return res.RowsAffected(), nil
 }
 
-func (q *Query) buildInsert(data map[string]any, pk string) (string, []any, error) {
+func (q *Query) buildInsert(data map[string]any, pk string) (sql string, args []any, useQuery bool, err error) {
 	if q.table == "" {
-		return "", nil, fmt.Errorf("db: table not set")
+		return "", nil, false, fmt.Errorf("db: table not set")
 	}
 	if len(data) == 0 {
-		return "", nil, fmt.Errorf("db: insert data is empty")
+		return "", nil, false, fmt.Errorf("db: insert data is empty")
 	}
 
+	g := q.grammar()
 	keys := sortedKeys(data)
 
 	var cols, marks []string
-	var args []any
 	for _, k := range keys {
-		cols = append(cols, quoteIdent(k))
+		cols = append(cols, g.QuoteIdent(k))
 		args = append(args, data[k])
-		marks = append(marks, fmt.Sprintf("$%d", len(args)))
+		marks = append(marks, g.Placeholder(len(args)))
 	}
 
-	sql := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)",
-		quoteIdent(q.table), strings.Join(cols, ", "), strings.Join(marks, ", "))
-	if pk != "" {
-		sql += " RETURNING " + quoteIdent(pk)
-	}
-	return sql, args, nil
+	sql = fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)",
+		g.QuoteIdent(q.table), strings.Join(cols, ", "), strings.Join(marks, ", "))
+
+	suffix, useQuery := g.InsertReturning(pk)
+	sql += suffix
+	return sql, args, useQuery, nil
 }
 
 func scanAll(rows Rows) ([]map[string]any, error) {

@@ -120,3 +120,75 @@ require (
 `pgx` 是根包的直接依赖（`App.DB()` 需要它），这会增加约 2MB 二进制体积。这是有意的取舍：RiseGo 的目标场景是"有数据库的全栈应用"，为了省 2MB 而让每个用户自己接线不值得。
 
 如果确实不需要数据库，可以使用 `rise new --no-db`（**尚未实现**，记录为待办）。
+
+---
+
+## 六、方言层（M3.5，同日完成）
+
+### 6.1 为什么现在就做
+
+M4 会新增大量 SQL 生成点：关联查询、`WithCount` 子查询、软删除条件、时间戳。如果这些一开始就长在"PostgreSQL 专用"的代码里，等要支持 MySQL 时就是全面返工。**在扩张之前先把边界划出来，成本最低。**
+
+### 6.2 接口形态
+
+```go
+type Grammar interface {
+	Name() string
+	QuoteIdent(name string) string
+	Placeholder(index int) string
+	Pagination(limit, offset int) string
+	InsertReturning(pk string) (suffix string, useQuery bool)
+	TimeRange(quotedField string, rule TimeRule) (cond string, args []any, ok bool)
+}
+```
+
+6 个方法覆盖了当前所有差异点。`db.Query` 只负责「结构」（哪些字段、什么条件、怎么排序），具体怎么引用、怎么占位、怎么分页、怎么表达时间，全部交给方言。
+
+驱动通过 `GrammarProvider` 声明自己用哪种方言：
+
+```go
+type GrammarProvider interface { Grammar() Grammar }
+```
+
+没声明的连接（例如 `db/mock`）退回 `DefaultGrammar`（PostgreSQL）。
+
+### 6.3 与规划的偏离
+
+规划里写的是 `db/grammar/pgsql` 独立包。实际实现把 **PG 方言内置进 `db` 包**（`DefaultGrammar`），原因：
+
+- `grammar/pgsql` 需要 import `db` 来实现接口，而 `db` 又需要一个默认方言 → 循环依赖；
+- PG 是本框架的首选数据库，"默认方言"本就该零配置可用。
+
+MySQL 仍然是独立包 `db/grammar/mysql`，符合规划。
+
+### 6.4 MySQL 实现：为了证明抽象是诚实的
+
+一个只有单个实现的接口往往会悄悄长成那个实现的形状。所以写了第二个实现：
+
+| 差异点 | PostgreSQL | MySQL |
+|---|---|---|
+| 标识符 | `"user"` | `` `user` `` |
+| 占位符 | `$1, $2` | `?` |
+| 分页 | `LIMIT 10 OFFSET 20` | `LIMIT 20, 10` |
+| 取主键 | `RETURNING "id"` | `LastInsertID()` |
+| 今天 | `date_trunc('day', now())` | `CURDATE()` |
+
+有一条测试专门守着这件事：**同一份构造器代码换方言必须产出不同 SQL**。如果哪天有人把方言逻辑硬编码回 `Query`，这条测试会立刻失败。
+
+### 6.5 状态与限制
+
+- PostgreSQL：完整，真实库验证（见前五节）。
+- MySQL：**只经过 SQL 字符串单元测试，未在真实 MySQL 上跑过**。标为实验性。
+- 未覆盖：`ILIKE`（PG 大小写不敏感 LIKE）、`ON CONFLICT`/`ON DUPLICATE KEY`、窗口函数、`RETURNING *` 多列。
+
+### 6.6 调用点迁移清单
+
+| 原位置 | 现在 |
+|---|---|
+| `quoteIdent()` 包级函数 | `Grammar.QuoteIdent` |
+| `fmt.Sprintf("$%d", n)` | `Grammar.Placeholder(n)` |
+| `LIMIT %d OFFSET %d` 硬编码 | `Grammar.Pagination(limit, offset)` |
+| `" RETURNING " + pk` 硬编码 | `Grammar.InsertReturning(pk)` |
+| `date_trunc(...)` 硬编码 | `Grammar.TimeRange(field, rule)` |
+
+`db.Query` 里已经没有任何数据库专有字符串。

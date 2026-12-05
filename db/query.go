@@ -10,8 +10,11 @@ import (
 //
 // 链式方法采用写时复制：每次调用返回新的 *Query，不会污染调用方。
 // 这是与 ThinkPHP 的一处刻意偏离（TP 是原地修改），见 docs/m0-review.md。
+//
+// SQL 的方言差异全部交给 Grammar，本文件只负责「结构」。
 type Query struct {
 	conn Conn
+	g    Grammar
 
 	ctx    context.Context
 	table  string
@@ -27,14 +30,28 @@ type Query struct {
 	buildErr error
 }
 
-// Err 返回链式解析阶段累计的错误。
-func (q *Query) Err() error { return q.buildErr }
-
 // New 创建一个绑定到连接的查询构造器。
-func New(conn Conn) *Query { return &Query{conn: conn} }
+func New(conn Conn) *Query {
+	return &Query{conn: conn, g: grammarOf(conn)}
+}
 
 // Table 创建一个指定表的查询构造器。
-func Table(conn Conn, name string) *Query { return &Query{conn: conn, table: name} }
+func Table(conn Conn, name string) *Query {
+	return &Query{conn: conn, g: grammarOf(conn), table: name}
+}
+
+// Grammar 返回当前使用的方言。
+func (q *Query) Grammar() Grammar { return q.grammar() }
+
+func (q *Query) grammar() Grammar {
+	if q.g != nil {
+		return q.g
+	}
+	return DefaultGrammar
+}
+
+// Err 返回链式解析阶段累计的错误。
+func (q *Query) Err() error { return q.buildErr }
 
 func (q *Query) clone() *Query {
 	n := *q
@@ -135,29 +152,14 @@ func (q *Query) WhereColumn(a, op, b string) *Query {
 
 // WhereTime 按时间范围过滤（对应 ThinkPHP 的 whereTime）。
 //
-// 支持 today / yesterday / week / month / year，以数据库时区的 now() 为基准。
-// 生成的是半开区间（>= 起点 AND < 终点），可以用上索引。
+// 支持 today / yesterday / week / month / year，具体 SQL 由方言决定。
 func (q *Query) WhereTime(field, rule string) *Query {
-	f := quoteIdent(field)
-	switch strings.ToLower(rule) {
-	case "today":
-		return q.WhereRaw(f + " >= date_trunc('day', now())").
-			WhereRaw(f + " < date_trunc('day', now()) + interval '1 day'")
-	case "yesterday":
-		return q.WhereRaw(f + " >= date_trunc('day', now()) - interval '1 day'").
-			WhereRaw(f + " < date_trunc('day', now())")
-	case "week":
-		return q.WhereRaw(f + " >= date_trunc('week', now())").
-			WhereRaw(f + " < date_trunc('week', now()) + interval '1 week'")
-	case "month":
-		return q.WhereRaw(f + " >= date_trunc('month', now())").
-			WhereRaw(f + " < date_trunc('month', now()) + interval '1 month'")
-	case "year":
-		return q.WhereRaw(f + " >= date_trunc('year', now())").
-			WhereRaw(f + " < date_trunc('year', now()) + interval '1 year'")
+	g := q.grammar()
+	cond, args, ok := g.TimeRange(g.QuoteIdent(field), TimeRule(strings.ToLower(rule)))
+	if !ok {
+		return q
 	}
-	// 未知规则不生成任何条件，避免拼出非法 SQL
-	return q
+	return q.WhereRaw("("+cond+")", args...)
 }
 
 // Order 添加排序，如 "id desc"。
@@ -174,7 +176,7 @@ func (q *Query) Group(fields ...string) *Query {
 	return n
 }
 
-// Limit 设置条数；Limit(offset, limit) 同时设置偏移。
+// Limit 设置条数；Limit(limit, offset) 同时设置偏移。
 func (q *Query) Limit(limit int, offset ...int) *Query {
 	n := q.clone()
 	n.limit = limit
@@ -216,6 +218,7 @@ func (q *Query) buildSelect() (string, []any, error) {
 		return "", nil, fmt.Errorf("db: table not set")
 	}
 
+	g := q.grammar()
 	var sb strings.Builder
 	sb.WriteString("SELECT ")
 	if len(q.fields) == 0 {
@@ -225,53 +228,39 @@ func (q *Query) buildSelect() (string, []any, error) {
 			if i > 0 {
 				sb.WriteString(", ")
 			}
-			sb.WriteString(renderField(f))
+			sb.WriteString(g.QuoteIdent(f))
 		}
 	}
 	sb.WriteString(" FROM ")
-	sb.WriteString(quoteIdent(q.table))
+	sb.WriteString(g.QuoteIdent(q.table))
 
 	var args []any
 	if len(q.wheres) > 0 {
 		sb.WriteString(" WHERE ")
-		s, a := renderWheres(q.wheres, len(args))
+		s, a := q.renderWheres(q.wheres, 0)
 		sb.WriteString(s)
 		args = append(args, a...)
 	}
 	if len(q.groups) > 0 {
 		sb.WriteString(" GROUP BY ")
-		for i, g := range q.groups {
+		for i, grp := range q.groups {
 			if i > 0 {
 				sb.WriteString(", ")
 			}
-			sb.WriteString(quoteIdent(g))
+			sb.WriteString(g.QuoteIdent(grp))
 		}
 	}
 	if len(q.orders) > 0 {
 		sb.WriteString(" ORDER BY ")
 		sb.WriteString(strings.Join(q.orders, ", "))
 	}
-	if q.limit > 0 {
-		sb.WriteString(fmt.Sprintf(" LIMIT %d", q.limit))
-	}
-	if q.offset > 0 {
-		sb.WriteString(fmt.Sprintf(" OFFSET %d", q.offset))
-	}
+	sb.WriteString(g.Pagination(q.limit, q.offset))
+
 	return sb.String(), args, nil
 }
 
-func (q *Query) buildWhereOnly() (string, []any, error) {
-	var sb strings.Builder
-	if len(q.wheres) > 0 {
-		s, a := renderWheres(q.wheres, 0)
-		sb.WriteString(s)
-		return sb.String(), a, nil
-	}
-	return "", nil, nil
-}
-
 // renderWheres 渲染条件链，start 用于续接占位符序号。
-func renderWheres(exprs []Expr, start int) (string, []any) {
+func (q *Query) renderWheres(exprs []Expr, start int) (string, []any) {
 	var sb strings.Builder
 	var args []any
 	idx := start
@@ -282,7 +271,7 @@ func renderWheres(exprs []Expr, start int) (string, []any) {
 			sb.WriteString(e.Logic)
 			sb.WriteString(" ")
 		}
-		s, a, n := renderOne(e, idx)
+		s, a, n := q.renderOne(e, idx)
 		sb.WriteString(s)
 		args = append(args, a...)
 		idx = n
@@ -290,33 +279,30 @@ func renderWheres(exprs []Expr, start int) (string, []any) {
 	return sb.String(), args
 }
 
-func renderOne(e Expr, idx int) (string, []any, int) {
+func (q *Query) renderOne(e Expr, idx int) (string, []any, int) {
+	g := q.grammar()
 	ph := func() string {
 		idx++
-		return fmt.Sprintf("$%d", idx)
+		return g.Placeholder(idx)
 	}
 
 	switch e.Kind {
 	case KindGroup:
-		s, a := renderWheres(e.Group, idx)
+		s, a := q.renderWheres(e.Group, idx)
 		return "(" + s + ")", a, idx + len(a)
 
 	case KindRaw:
-		var a []any
-		for i := range e.Args {
-			a = append(a, e.Args[i])
-		}
-		// 占位符由调用方用 $n 书写；这里只做参数透传
-		return e.Raw, a, idx + len(a)
+		args := append([]any(nil), e.Args...)
+		return e.Raw, args, idx + len(args)
 
 	case KindColumn:
-		return quoteIdent(e.Field) + " " + e.Op + " " + quoteIdent(e.Raw), nil, idx
+		return g.QuoteIdent(e.Field) + " " + e.Op + " " + g.QuoteIdent(e.Raw), nil, idx
 
 	case KindNull:
-		return quoteIdent(e.Field) + " IS NULL", nil, idx
+		return g.QuoteIdent(e.Field) + " IS NULL", nil, idx
 
 	case KindNotNull:
-		return quoteIdent(e.Field) + " IS NOT NULL", nil, idx
+		return g.QuoteIdent(e.Field) + " IS NOT NULL", nil, idx
 
 	case KindIn:
 		if len(e.Values) == 0 {
@@ -324,61 +310,35 @@ func renderOne(e Expr, idx int) (string, []any, int) {
 			return "1 = 0", nil, idx
 		}
 		var marks []string
-		var a []any
+		var args []any
 		for _, v := range e.Values {
 			marks = append(marks, ph())
-			a = append(a, v)
+			args = append(args, v)
 		}
-		fields := renderInFields(e.Field)
-		return fields + " " + e.Op + " (" + strings.Join(marks, ", ") + ")", a, idx
+		fields := q.renderInFields(e.Field)
+		return fields + " " + e.Op + " (" + strings.Join(marks, ", ") + ")", args, idx
 
 	case KindBetween:
 		p1 := ph()
 		a1 := e.Values[0]
 		p2 := ph()
 		a2 := e.Values[1]
-		return quoteIdent(e.Field) + " " + e.Op + " " + p1 + " AND " + p2, []any{a1, a2}, idx
+		return g.QuoteIdent(e.Field) + " " + e.Op + " " + p1 + " AND " + p2, []any{a1, a2}, idx
 
 	default:
 		p := ph()
-		return quoteIdent(e.Field) + " " + e.Op + " " + p, []any{e.Value}, idx
+		return g.QuoteIdent(e.Field) + " " + e.Op + " " + p, []any{e.Value}, idx
 	}
 }
 
-func renderInFields(field string) string {
+func (q *Query) renderInFields(field string) string {
+	g := q.grammar()
 	parts := strings.Split(field, ",")
 	if len(parts) == 1 {
-		return quoteIdent(strings.TrimSpace(field))
+		return g.QuoteIdent(strings.TrimSpace(field))
 	}
 	for i, p := range parts {
-		parts[i] = quoteIdent(strings.TrimSpace(p))
+		parts[i] = g.QuoteIdent(strings.TrimSpace(p))
 	}
 	return "(" + strings.Join(parts, ", ") + ")"
-}
-
-// renderField 处理字段表达式：普通字段加引号，含函数或别名的原样保留。
-func renderField(f string) string {
-	if strings.ContainsAny(f, "() ") {
-		return f
-	}
-	return quoteIdent(f)
-}
-
-// quoteIdent 给标识符加双引号（PostgreSQL 风格），支持 a.b 与别名。
-func quoteIdent(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" || id == "*" {
-		return id
-	}
-	if strings.Contains(id, "->") || strings.Contains(id, "(") {
-		return id
-	}
-	if i := strings.Index(id, " as "); i > 0 {
-		return quoteIdent(id[:i]) + " AS " + quoteIdent(id[i+4:])
-	}
-	if strings.Contains(id, ".") {
-		parts := strings.SplitN(id, ".", 2)
-		return quoteIdent(parts[0]) + "." + quoteIdent(parts[1])
-	}
-	return `"` + strings.ReplaceAll(id, `"`, `""`) + `"`
 }

@@ -16,6 +16,9 @@ type Tx struct {
 
 var _ db.Conn = (*Tx)(nil)
 
+// Grammar 返回该驱动使用的方言（PostgreSQL）。
+func (t *Tx) Grammar() db.Grammar { return db.DefaultGrammar }
+
 // Query 在事务内查询。
 func (t *Tx) Query(ctx context.Context, sql string, args ...any) (db.Rows, error) {
 	rows, err := t.tx.Query(ctx, sql, args...)

@@ -94,6 +94,9 @@ func Open(ctx context.Context, dsn string, opts ...Options) (*Conn, error) {
 	return &Conn{pool: pool}, nil
 }
 
+// Grammar 返回该驱动使用的方言（PostgreSQL）。
+func (c *Conn) Grammar() db.Grammar { return db.DefaultGrammar }
+
 // Close 关闭连接池。
 func (c *Conn) Close() {
 	c.pool.Close()

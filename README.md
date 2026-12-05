@@ -128,6 +128,8 @@ err = conn.Transaction(ctx.Context(), func(tx *pgx.Tx) error {
 
 已在真实 PostgreSQL 18 上验证：`RETURNING`、`$n` 占位符、嵌套条件、`IN`/`BETWEEN`、`jsonb`、`WhereTime`、事务与 SAVEPOINT、模型 CRUD。
 
+**方言层**：`db.Query` 只生成结构，引用/占位/分页/取主键/时间函数交给 `db.Grammar`。PostgreSQL 内置为默认；MySQL 有独立实现（`db/grammar/mysql`，实验性，仅 SQL 字符串测试）。
+
 ## 测试
 
 ```go
@@ -179,6 +181,7 @@ func TestPing(t *testing.T) {
 ├── internal/radix/    # 路由匹配内核
 ├── http/binding/      # 参数绑定（类型转换）
 ├── db/pgx/            # PostgreSQL 驱动（pgx v5）+ 事务
+├── db/grammar/mysql/  # MySQL 方言（实验性，未在真实库验证）
 ├── scaffold/          # 应用骨架模板（go:embed）
 ├── cmd/rise/          # CLI：new / run / route:list / make:controller
 ├── spikes/            # 4 个可运行的形态验证程序
