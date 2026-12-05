@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/baibanser/risego-framework/internal/routegen"
 	"github.com/baibanser/risego-framework/scaffold"
 )
 
@@ -36,6 +37,8 @@ func main() {
 		cmdRun(args)
 	case "route:list":
 		cmdRouteList()
+	case "route:gen":
+		cmdRouteGen()
 	case "make:controller":
 		cmdMakeController(args)
 	case "version", "-v", "--version":
@@ -59,6 +62,8 @@ func usage() {
         启动开发服务器（等价于 go run .）
   rise route:list
         列出路由（等价于 go run . routes）
+  rise route:gen
+        扫描 app/*/controller，生成 route/gen.go（零反射）
   rise make:controller <module/Name>
         生成控制器，并打印注册代码片段
   rise version
@@ -95,6 +100,13 @@ func cmdNew(args []string) {
 		fmt.Printf("! go mod tidy 失败，请手动执行（错误: %v）\n", err)
 	} else {
 		fmt.Println("✓ 依赖已就绪")
+	}
+
+	// 立即生成一次控制器路由，保证新项目开箱即可访问
+	if res, err := routegen.Write(name); err != nil {
+		fmt.Printf("! 生成路由失败（可稍后执行 rise route:gen）: %v\n", err)
+	} else {
+		fmt.Printf("✓ 已生成 %d 条控制器路由\n", res.RouteCount)
 	}
 
 	fmt.Printf("\n下一步:\n  cd %s\n  go run .\n\n或者:\n  cd %s && rise run\n", name, name)
@@ -158,6 +170,29 @@ func cmdRun(args []string) {
 	}
 }
 
+// cmdRouteGen 扫描控制器并生成路由注册代码。
+func cmdRouteGen() {
+	requireAppDir()
+
+	res, err := routegen.Write(".")
+	if err != nil {
+		fatal(err.Error())
+	}
+
+	fmt.Printf("✓ 已生成 route/gen.go：%d 个控制器，%d 条路由\n", len(res.Controllers), res.RouteCount)
+	for _, c := range res.Controllers {
+		fmt.Printf("  %s.%s → %s\n", c.Module, c.Type, displayBase(c.BasePath))
+	}
+	fmt.Println("\n重启服务后生效；route/web.go 里仍可追加自定义路由。")
+}
+
+func displayBase(base string) string {
+	if base == "" {
+		return "/"
+	}
+	return base
+}
+
 func cmdRouteList() {
 	requireAppDir()
 	if err := run("", "go", "run", ".", "routes"); err != nil {
@@ -192,12 +227,22 @@ func cmdMakeController(args []string) {
 	}
 
 	fmt.Printf("✓ 已生成 %s\n", rel)
-	fmt.Printf("\n在 route/web.go 中加入：\n\n%s\n", indent(scaffold.RouteSnippet(module, name), "    "))
+	fmt.Printf("\nShow 需要路径参数，生成器无法推断，请在 route/web.go 手写：\n\n%s\n",
+		indent(scaffold.RouteSnippet(module, name), "    "))
 
 	// 只有在 route/web.go 还没引入该模块时才提示 import
 	if raw, err := os.ReadFile(filepath.Join("route", "web.go")); err == nil {
 		if !strings.Contains(string(raw), "/app/"+module+"/controller") {
 			fmt.Printf("\n并加上 import：\n    \"<module>/app/%s/controller\"\n", module)
+		}
+	}
+
+	// 在应用目录里顺手重新生成路由，新增的 Index 立刻可用
+	if _, statErr := os.Stat("go.mod"); statErr == nil {
+		if res, genErr := routegen.Write("."); genErr == nil {
+			fmt.Printf("\n✓ Index 已自动注册（共 %d 条路由），无需手写\n", res.RouteCount)
+		} else {
+			fmt.Printf("\n! 生成路由失败，可稍后执行 rise route:gen（%v）\n", genErr)
 		}
 	}
 }

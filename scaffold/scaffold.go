@@ -123,6 +123,7 @@ func (c *%[1]s) Index(ctx *rise.Context) (any, error) {
 }
 
 // Show 详情。
+// rise:ignore  ← 需要路径参数，请在 route/web.go 手写注册
 func (c *%[1]s) Show(ctx *rise.Context) (any, error) {
 	return map[string]any{"action": "show", "id": ctx.Param("id")}, nil
 }
@@ -138,7 +139,6 @@ func RouteSnippet(module, name string) string {
 	ident := strings.ToLower(typeName[:1]) + typeName[1:]
 
 	return fmt.Sprintf(`%[1]s := controller.New%[2]s()
-app.Get("%[3]s", %[1]s.Index).Name("%[4]s.index")
 app.Get("%[3]s/:id", %[1]s.Show).Name("%[4]s.show")`,
 		ident, typeName, base, base[1:])
 }

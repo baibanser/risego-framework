@@ -30,6 +30,7 @@ func TestCreate(t *testing.T) {
 		"config/app.yaml",
 		"config/database.yaml",
 		"route/web.go",
+		"route/gen.go",
 		"app/index/controller/index.go",
 	}
 
@@ -122,7 +123,6 @@ func TestRouteSnippet(t *testing.T) {
 	got := scaffold.RouteSnippet("index", "user")
 	for _, want := range []string{
 		"user := controller.NewUser()",
-		`app.Get("/user", user.Index).Name("user.index")`,
 		`app.Get("/user/:id", user.Show).Name("user.show")`,
 	} {
 		if !strings.Contains(got, want) {

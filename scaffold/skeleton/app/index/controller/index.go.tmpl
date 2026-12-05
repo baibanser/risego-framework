@@ -19,6 +19,7 @@ func (c *Index) Index(ctx *rise.Context) (any, error) {
 }
 
 // PingDB 检查数据库连通性，顺带演示如何在控制器里拿到连接。
+// rise:ignore  ← 路由写在 route/web.go（自定义路径）
 func (c *Index) PingDB(ctx *rise.Context) (any, error) {
 	conn, err := ctx.DB()
 	if err != nil {
@@ -36,6 +37,7 @@ func (c *Index) PingDB(ctx *rise.Context) (any, error) {
 }
 
 // Counter 演示缓存与自增（切到 redis 驱动后多实例共享）。
+// rise:ignore  ← 路由写在 route/web.go
 func (c *Index) Counter(ctx *rise.Context) (any, error) {
 	n, err := ctx.Cache().Increment(ctx.Context(), "demo:visits", 1)
 	if err != nil {
@@ -45,6 +47,7 @@ func (c *Index) Counter(ctx *rise.Context) (any, error) {
 }
 
 // Hello 演示路径参数与纯文本输出。
+// rise:ignore  ← 需要 /hello/:name 路径参数，生成器无法推断
 func (c *Index) Hello(ctx *rise.Context) (any, error) {
 	return "Hello, " + ctx.Param("name"), nil
 }

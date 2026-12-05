@@ -8,12 +8,13 @@ import (
 
 // Register 注册全部路由。
 //
-// 所有路由都在这里显式声明——没有反射、没有自动扫描。
-// 新增控制器方法后，在这里加一行即可（`rise make:controller` 会提示该写什么）。
+// 控制器方法的路由由 `rise route:gen` 生成到 route/gen.go——
+// 新增控制器方法后执行一次即可，不需要手写。
 func Register(app *rise.App) {
-	index := controller.NewIndex()
+	RegisterControllers(app)
 
-	app.Get("/", index.Index).Name("home")
+	// 需要自定义路径的路由写在这里（例如带路径参数，生成器无法推断）
+	index := controller.NewIndex()
 	app.Get("/hello/:name", index.Hello).Name("hello")
 	app.Get("/db/ping", index.PingDB).Name("db.ping")
 	app.Get("/counter", index.Counter).Name("counter")

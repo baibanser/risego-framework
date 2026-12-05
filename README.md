@@ -12,6 +12,7 @@
 - M3 数据层验证：[`docs/m3-notes.md`](docs/m3-notes.md)
 - M4 模型层进展：[`docs/m4-notes.md`](docs/m4-notes.md)
 - M5 输入输出：[`docs/m5-notes.md`](docs/m5-notes.md)
+- M7 代码生成：[`docs/m7-notes.md`](docs/m7-notes.md)
 
 ---
 
@@ -61,7 +62,8 @@ demo/
 ```bash
 rise run [addr]                 # 启动（等价 go run .）
 rise route:list                 # 列出路由
-rise make:controller index/User # 生成控制器并打印注册片段
+rise make:controller index/User # 生成控制器，并自动注册路由
+rise route:gen                  # 扫描 app/*/controller 重新生成路由
 ```
 
 ## 手工搭建
@@ -155,7 +157,7 @@ func TestPing(t *testing.T) {
 | M4 | ORM（关联、时间戳、软删除、获取器） | ✅ 完成（7 类关联 / 嵌套预载 / WithCount） |
 | M5 | 验证器 / 分页 / 上传 / Session / Cache | ✅ 完成 |
 | M6 | TP 模板语法引擎 | 待开始 |
-| M7 | 控制台 + 代码生成 | 待开始 |
+| M7 | 控制台 + 代码生成 | 🔄 进行中：new / run / route:list / make:controller / **route:gen** ✅ |
 
 ### M0 的关键结论（已影响设计）
 
