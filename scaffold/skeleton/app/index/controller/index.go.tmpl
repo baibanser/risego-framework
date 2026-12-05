@@ -35,6 +35,15 @@ func (c *Index) PingDB(ctx *rise.Context) (any, error) {
 	return map[string]any{"database": "ok"}, nil
 }
 
+// Counter 演示缓存与自增（切到 redis 驱动后多实例共享）。
+func (c *Index) Counter(ctx *rise.Context) (any, error) {
+	n, err := ctx.Cache().Increment(ctx.Context(), "demo:visits", 1)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"visits": n}, nil
+}
+
 // Hello 演示路径参数与纯文本输出。
 func (c *Index) Hello(ctx *rise.Context) (any, error) {
 	return "Hello, " + ctx.Param("name"), nil

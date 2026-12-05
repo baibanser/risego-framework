@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	rise "github.com/baibanser/risego-framework"
+	"github.com/baibanser/risego-framework/cache"
 	"github.com/baibanser/risego-framework/paginate"
 	"github.com/baibanser/risego-framework/risetest"
 	"github.com/baibanser/risego-framework/validate"
@@ -103,5 +104,89 @@ func TestPaginateOutput(t *testing.T) {
 	// 当前页不能被渲染成链接
 	if strings.Contains(w.Body.String(), `<a href="?page=2">2</a>`) {
 		t.Fatal("当前页不应是链接")
+	}
+}
+
+// 会话：第一次请求下发 Cookie，第二次带上 Cookie 读到同一份数据。
+func TestSessionFlow(t *testing.T) {
+	a := risetest.New(t)
+
+	a.Get("/login", func(c *rise.Context) (any, error) {
+		c.Session().Set("uid", 7)
+		return map[string]any{"ok": true}, nil
+	})
+
+	a.Get("/me", func(c *rise.Context) (any, error) {
+		return map[string]any{"uid": c.Session().Get("uid")}, nil
+	})
+
+	a.Get("/logout", func(c *rise.Context) (any, error) {
+		c.Session().Destroy()
+		return map[string]any{"ok": true}, nil
+	})
+
+	// 登录：应下发会话 Cookie
+	login := a.Client().Get("/login")
+	a.Client().AssertStatus(login, 200)
+
+	cookies := login.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("登录后未下发会话 Cookie")
+	}
+	if !cookies[0].HttpOnly {
+		t.Fatal("会话 Cookie 必须是 HttpOnly")
+	}
+
+	ck := cookies[0].Name + "=" + cookies[0].Value
+
+	// 带上 Cookie 再请求，应读到会话里的 uid
+	me := a.Client().RequestWith(http.MethodGet, "/me", map[string]string{"Cookie": ck})
+	a.Client().AssertStatus(me, 200)
+	if !strings.Contains(me.Body.String(), "7") {
+		t.Fatalf("会话数据未跨请求保留: %s", me.Body.String())
+	}
+
+	// 不带 Cookie：拿不到
+	anon := a.Client().Get("/me")
+	if strings.Contains(anon.Body.String(), "7") {
+		t.Fatalf("匿名请求不应读到会话: %s", anon.Body.String())
+	}
+
+	// 销毁后 Cookie 失效
+	out := a.Client().RequestWith(http.MethodGet, "/logout", map[string]string{"Cookie": ck})
+	if out.Code != 200 {
+		t.Fatalf("销毁失败: %d", out.Code)
+	}
+	if got := out.Result().Cookies(); len(got) == 0 || got[0].MaxAge >= 0 {
+		t.Fatalf("销毁后应清除 Cookie: %#v", got)
+	}
+}
+
+// 缓存：控制器里读写默认缓存。
+func TestCacheUsage(t *testing.T) {
+	a := risetest.New(t)
+	cache.SetDefault(a.Cache())
+
+	hits := 0
+	a.Get("/counter", func(c *rise.Context) (any, error) {
+		hits++
+		v, err := c.Cache().Increment(c.Context(), "visits", 1)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"visits": v}, nil
+	})
+
+	w1 := a.Client().Get("/counter")
+	w2 := a.Client().Get("/counter")
+
+	if !strings.Contains(w1.Body.String(), `"visits":1`) {
+		t.Fatalf("首次应为 1: %s", w1.Body.String())
+	}
+	if !strings.Contains(w2.Body.String(), `"visits":2`) {
+		t.Fatalf("二次应为 2: %s", w2.Body.String())
+	}
+	if hits != 2 {
+		t.Fatalf("handler 应执行两次，实际 %d", hits)
 	}
 }

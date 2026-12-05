@@ -1,11 +1,16 @@
 package rise_test
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	rise "github.com/baibanser/risego-framework"
+	"github.com/baibanser/risego-framework/cache"
 	"github.com/baibanser/risego-framework/config"
 )
 
@@ -97,5 +102,117 @@ func TestBootWithoutConfig(t *testing.T) {
 	// 日志目录应被创建（首次写入时）
 	if app.Log() == nil {
 		t.Fatal("日志器未初始化")
+	}
+}
+
+// 缓存与会话驱动按配置装配，相对目录解析到项目根。
+func TestBootCacheAndSession(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, `
+app:
+  name: demo
+  debug: true
+cache:
+  driver: file
+  dir: runtime/cache
+session:
+  driver: memory
+  ttl: 30m
+  cookie: DEMO_SID
+`)
+
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(dir)); err != nil {
+		t.Fatalf("Boot 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	if _, ok := app.Cache().(*cache.File); !ok {
+		t.Fatalf("cache 驱动应为 file，实际 %T", app.Cache())
+	}
+	// 目录应建在项目根下，而不是进程 cwd
+	if _, err := os.Stat(filepath.Join(dir, "runtime", "cache")); err != nil {
+		t.Fatalf("缓存目录未按 basePath 解析: %v", err)
+	}
+
+	if got := app.Sessions().TTL(); got != 30*time.Minute {
+		t.Fatalf("session.ttl 未生效: %v", got)
+	}
+	if got := app.Sessions().CookieName(); got != "DEMO_SID" {
+		t.Fatalf("session.cookie 未生效: %q", got)
+	}
+}
+
+// 未知驱动必须在启动期报错，而不是运行时才暴露。
+func TestBootUnknownDrivers(t *testing.T) {
+	cases := []string{
+		"cache:\n  driver: nosuch\n",
+		"session:\n  driver: nosuch\n",
+	}
+
+	for _, body := range cases {
+		dir := t.TempDir()
+		writeConfig(t, dir, "app:\n  debug: true\n"+body)
+
+		app := rise.New()
+		if err := app.Boot(rise.WithBasePath(dir)); err == nil {
+			t.Fatalf("未知驱动应报错: %s", body)
+		}
+	}
+}
+
+// redis 驱动走完整装配链路（连不上则跳过）。
+func TestBootWithRedisDrivers(t *testing.T) {
+	probe := cache.NewRedis(cache.RedisOptions{Addr: "127.0.0.1:6379", Prefix: "risego:test:probe:"})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := probe.Ping(ctx); err != nil {
+		t.Skipf("跳过：redis 不可用 (%v)", err)
+	}
+	_ = probe.Close()
+
+	dir := t.TempDir()
+	writeConfig(t, dir, `
+app:
+  debug: true
+cache:
+  driver: redis
+  redis:
+    addr: 127.0.0.1:6379
+    prefix: "risego:test:boot:"
+session:
+  driver: redis
+  redis:
+    addr: 127.0.0.1:6379
+    prefix: "risego:test:boot:sess:"
+`)
+
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(dir)); err != nil {
+		t.Fatalf("Boot 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	if _, ok := app.Cache().(*cache.Redis); !ok {
+		t.Fatalf("cache 驱动应为 redis，实际 %T", app.Cache())
+	}
+
+	// 写一条缓存，确认真的落到 redis
+	if err := app.Cache().Set(ctx, "k", "v", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, _ := app.Cache().Get(ctx, "k"); !ok || v != "v" {
+		t.Fatalf("redis 缓存读写失败: %#v", v)
+	}
+
+	// 会话管理器应能完成一次写入
+	s, err := app.Sessions().Load(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Set("uid", 1)
+	w := httptest.NewRecorder()
+	if err := s.Commit(ctx, w, httptest.NewRequest(http.MethodGet, "/", nil)); err != nil {
+		t.Fatalf("redis 会话写入失败: %v", err)
 	}
 }

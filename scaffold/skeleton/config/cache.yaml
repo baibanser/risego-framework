@@ -1,0 +1,8 @@
+cache:
+  driver: memory        # memory | file | redis
+  dir: runtime/cache    # file 驱动使用
+  redis:
+    addr: 127.0.0.1:6379
+    password: ""
+    db: 0
+    prefix: "risego:"

@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/baibanser/risego-framework/cache"
 	"github.com/baibanser/risego-framework/config"
 	"github.com/baibanser/risego-framework/db/pgx"
 	"github.com/baibanser/risego-framework/http/binding"
 	"github.com/baibanser/risego-framework/http/upload"
 	"github.com/baibanser/risego-framework/log"
+	"github.com/baibanser/risego-framework/session"
 )
 
 // Handler 是控制器方法与路由闭包的统一签名。
@@ -37,6 +39,7 @@ type Context struct {
 	Writer http.ResponseWriter
 
 	app       *App              // 所属应用，供 c.Config()/c.Log() 使用
+	session   *session.Session  // 惰性加载的会话
 	routeVars map[string]string // 路由变量（最高优先级）
 	values    map[string]any    // 请求级共享数据（中间件传值）
 
@@ -56,6 +59,7 @@ func (c *Context) reset(w http.ResponseWriter, r *http.Request) {
 	c.Request = r
 	c.Writer = w
 	c.app = nil
+	c.session = nil
 	c.routeVars = nil
 	c.values = nil
 	c.once = sync.Once{}
@@ -107,6 +111,47 @@ func (c *Context) DB() (*pgx.Conn, error) {
 
 // App 返回所属应用实例。
 func (c *Context) App() *App { return c.app }
+
+// Cache 返回缓存驱动。
+func (c *Context) Cache() cache.Store {
+	if c.app == nil {
+		return cache.Default()
+	}
+	return c.app.Cache()
+}
+
+// Session 返回当前会话，首次调用时从 Cookie 加载（对应 ThinkPHP 的 session()）。
+//
+//	s := c.Session()
+//	s.Set("uid", 1)
+//	uid := s.Get("uid")
+//
+// 会话在响应写出之前自动落盘并同步 Cookie，无需手动 Save。
+func (c *Context) Session() *session.Session {
+	if c.session != nil {
+		return c.session
+	}
+	if c.Request == nil {
+		return nil
+	}
+
+	m := c.app.Sessions()
+	ctx := c.Request.Context()
+
+	var id string
+	if ck, err := c.Request.Cookie(m.CookieName()); err == nil {
+		id = ck.Value
+	}
+
+	s, err := m.Load(ctx, id)
+	if err != nil {
+		c.Log().Error("session load failed", "err", err)
+		s = m.New()
+	}
+
+	c.session = s
+	return s
+}
 
 // Config 是 c.App().Config() 的快捷方式。
 func (c *Context) Config() *config.Config {

@@ -15,11 +15,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/baibanser/risego-framework/cache"
 	"github.com/baibanser/risego-framework/config"
 	"github.com/baibanser/risego-framework/container"
 	"github.com/baibanser/risego-framework/db/pgx"
 	"github.com/baibanser/risego-framework/internal/radix"
 	"github.com/baibanser/risego-framework/log"
+	"github.com/baibanser/risego-framework/session"
 )
 
 // ErrorRenderer 把 error 渲染成响应（对应 ThinkPHP 的 exception_handle）。
@@ -50,6 +52,12 @@ type App struct {
 	dbOnce sync.Once
 	dbConn *pgx.Conn
 	dbErr  error
+
+	cacheOnce sync.Once
+	cache     cache.Store
+
+	sessionOnce sync.Once
+	sessions    *session.Manager
 }
 
 // New 创建一个应用实例。
@@ -139,6 +147,26 @@ func (a *App) SetLogger(l *log.Logger) *App {
 	return a
 }
 
+// Cache 返回缓存驱动。Boot 之前调用时退回进程内内存缓存。
+func (a *App) Cache() cache.Store {
+	a.cacheOnce.Do(func() {
+		if a.cache == nil {
+			a.cache = cache.NewMemory()
+		}
+	})
+	return a.cache
+}
+
+// Sessions 返回会话管理器。Boot 之前调用时退回内存存储。
+func (a *App) Sessions() *session.Manager {
+	a.sessionOnce.Do(func() {
+		if a.sessions == nil {
+			a.sessions = session.NewManager(session.NewMemory())
+		}
+	})
+	return a.sessions
+}
+
 // DB 返回数据库连接（首次调用时按配置建立连接池）。
 //
 // 延迟连接：Boot 不碰数据库，服务能在数据库短暂不可用时完成启动，
@@ -221,6 +249,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.SetRouteVars(vars)
 
 	out, err := a.invoke(c, h)
+
+	// 必须在写响应体之前提交会话：Set-Cookie 只有在 WriteHeader 之前设置才生效
+	a.commitSession(c)
+
 	if err != nil {
 		a.errs.Render(c, err)
 		return
@@ -233,6 +265,16 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := resp.WriteTo(w); err != nil {
 		a.Log().Error("write response failed", "err", err)
+	}
+}
+
+// commitSession 把会话写回存储并同步 Cookie。
+func (a *App) commitSession(c *Context) {
+	if c.session == nil || c.Request == nil {
+		return
+	}
+	if err := c.session.Commit(c.Request.Context(), c.Writer, c.Request); err != nil {
+		a.Log().Error("session commit failed", "err", err)
 	}
 }
 
@@ -324,6 +366,20 @@ func (a *App) Boot(opts ...Option) error {
 		return fmt.Errorf("boot: app.debug must be false in production")
 	}
 
+	// 7. 缓存与会话
+	cs, err := buildCache(cfg, o.basePath)
+	if err != nil {
+		return fmt.Errorf("boot: init cache: %w", err)
+	}
+	a.cache = cs
+	cache.SetDefault(cs)
+
+	sm, err := buildSessions(cfg, o.basePath)
+	if err != nil {
+		return fmt.Errorf("boot: init session: %w", err)
+	}
+	a.sessions = sm
+
 	a.booted.Store(true)
 	SetDefault(a)
 	return nil
@@ -376,10 +432,16 @@ func (a *App) Run(addr ...string) error {
 	return err
 }
 
-// Close 释放资源（数据库连接池、日志文件句柄）。
+// Close 释放资源（数据库连接池、缓存、会话、日志文件句柄）。
 func (a *App) Close() error {
 	if a.dbConn != nil {
 		a.dbConn.Close()
+	}
+	if a.cache != nil {
+		_ = a.cache.Close()
+	}
+	if a.sessions != nil {
+		_ = a.sessions.Close()
 	}
 	if a.log != nil {
 		return a.log.Close()

@@ -1,0 +1,11 @@
+session:
+  driver: file          # memory | file | redis
+  dir: runtime/session  # file 驱动使用
+  ttl: 2h
+  cookie: RISE_SESSION
+  secure: false
+  redis:
+    addr: 127.0.0.1:6379
+    password: ""
+    db: 0
+    prefix: "risego:session:"

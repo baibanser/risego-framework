@@ -2,8 +2,7 @@
 
 > 日期：2026-12-06 · 目标：验证器、分页、上传、Session、Cache
 
-已完成：验证器、分页、上传。
-待完成：Session、Cache（都需要驱动抽象，放在下一批）。
+已完成：验证器、分页、上传、缓存、会话。M5 全部完成。
 
 ---
 
@@ -132,12 +131,118 @@ path, err := f.Save("storage/avatar", "",
 
 ---
 
-## 五、剩余
+## 五、缓存
+
+```go
+cache.Set(ctx, "user:1", user, 10*time.Minute)
+v, ok, _ := cache.Get(ctx, "user:1")
+n, _ := c.Cache().Increment(ctx, "visits", 1)
+v, _ := cache.Remember(ctx, "hot", time.Minute, func() (any, error) { ... })
+```
+
+三种驱动：`memory` / `file` / `redis`，在 `config/cache.yaml` 里切换，代码不动。
+
+### 5.1 为什么不用纯 JSON
+
+纯 JSON 存取会把 `int` 变成 `float64`：
+
+```
+Set("uid", 1) → Get("uid") → 1.0    // 类型断言 int 会失败
+```
+
+所以加了一层类型标签（`i` 整型、`b` 布尔、`s` 字符串、`j` JSON…），基础类型原样还原；
+结构体仍然走 JSON，取回是 `map[string]any`——**缓存里存结构体不保证还原成原类型**，
+这条写进了包文档。
+
+### 5.2 内存驱动也必须编码
+
+第一版内存驱动直接存 `any`（不编码），结果：
+
+| 驱动 | `Get("u")` 返回 |
+|---|---|
+| memory | `user{...}` |
+| file / redis | `map[string]any{...}` |
+
+同一份代码，开发环境（memory）类型断言成功，上生产（redis）就 panic。这不是性能优化能换来的东西，所以内存驱动也走编解码——**驱动必须可互换，行为差异比几微秒更贵**。
+
+### 5.3 redis 的整数特殊处理
+
+其余类型带类型标签，整数存**纯十进制**：
+
+```
+SET key "i1"    → INCRBY 会报错 "value is not an integer"
+SET key "1"     → INCRBY 正常
+```
+
+代价是 `Get` 需要判断「首字节是不是标签」；收益是 `Increment` 能用 Redis 原生的 `INCRBY`，多实例下也是原子的。
+
+文件驱动的 `Increment` 只有进程内锁，**跨进程不保证原子**——文档里写清楚了。
+
+### 5.4 `Clear` 不碰别人的数据
+
+`FLUSHDB` 会清空整个库。改成 `SCAN` 前缀 + 批量 `DEL`，只删本框架写入的键。
+代价是 O(N) 扫描，但 `Clear` 本来就是低频运维操作。
+
+---
+
+## 六、会话
+
+```go
+s := c.Session()
+s.Set("uid", 1)
+uid := s.Get("uid")
+s.Destroy()
+```
+
+服务端存储（memory / file / redis），客户端只拿一个随机 ID（32 位 hex，`crypto/rand`），
+Cookie 强制 `HttpOnly`。
+
+### 6.1 Commit 必须在写响应体之前
+
+`Set-Cookie` 只有在 `WriteHeader` 之前设置才生效。所以 `App.ServeHTTP` 的顺序是：
+
+```
+handler → commitSession → 写响应（成功/错误都在这之后）
+```
+
+错误路径也会提交会话——否则"登录失败要保留表单内容"这种需求做不了。
+
+未修改的会话也会续期（`dirty=false` 时仍写一次），避免用户一直在操作却被登出。
+
+### 6.2 数字别退化成 float64
+
+文件/Redis 存储走 JSON，默认解码会把 `uid=1` 变成 `float64(1)`。
+用 `json.Decoder.UseNumber` + 归一化（整数字面量 → `int64`，其余 → `float64`），
+保证 `s.Get("uid").(int64)` 能成功。
+
+这个坑和缓存的类型标签是同一件事：**跨进程边界就要考虑类型保真**。
+
+### 6.3 销毁
+
+`Destroy()` 删服务端数据 + 下发 `MaxAge=-1` 的 Cookie。两者必须成对，只删一边会出现
+"本地还留着 ID，服务端已经找不到"的悬空会话。
+
+---
+
+## 七、依赖变化
+
+引入 `github.com/redis/go-redis/v9` 后，直接依赖变成三个：
+
+```
+gopkg.in/yaml.v3
+github.com/jackc/pgx/v5
+github.com/redis/go-redis/v9
+```
+
+这打破了之前"只依赖 pgx + yaml"的克制，是有意的取舍：Redis 是缓存与会话最常见的生产选择，
+让用户自己接线不如内建。不用 Redis 的项目不会因此多下载什么——驱动只在 `driver: redis` 时创建。
+
+---
+
+## 八、剩余（M5 之后）
 
 | 能力 | 说明 |
 |---|---|
-| Session | cookie / file / redis 驱动，`c.Session()` |
-| Cache | memory / file / redis 驱动，`cache.Get/Set` 带 TTL |
 | 验证器补充 | `unique`（需查库）、`activeUrl`、批量错误输出格式 |
-
-Session 与 Cache 共用同一套「驱动接口 + 默认实例」模式，可以一起做。
+| 缓存标签 | `cache.Tags()` 批量失效 |
+| 会话 flash | 一次性消息（下一次请求后自动清除） |

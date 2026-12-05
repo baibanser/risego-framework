@@ -153,7 +153,7 @@ func TestPing(t *testing.T) {
 | M2 | 命名路由 / URL 反查 / 405+OPTIONS / 参数绑定 / **脚手架与 CLI** | ✅ 完成 |
 | M3 | 数据层（pgx + 查询构造器 + 事务 + 真实 PG 验证） | ✅ 完成 |
 | M4 | ORM（关联、时间戳、软删除、获取器） | 🔄 进行中：时间戳/软删除/脏检查/转换/取值器/事件/三类关联 ✅ |
-| M5 | 验证器 / 分页 / 上传 / Session / Cache | 🔄 进行中：验证器/分页/上传 ✅ |
+| M5 | 验证器 / 分页 / 上传 / Session / Cache | ✅ 完成 |
 | M6 | TP 模板语法引擎 | 待开始 |
 | M7 | 控制台 + 代码生成 | 待开始 |
 
@@ -185,6 +185,8 @@ func TestPing(t *testing.T) {
 ├── http/upload/       # 文件上传（路径清理 + 白名单 + 随机名）
 ├── validate/          # 验证器（30 条规则 + 场景 + 自定义消息）
 ├── paginate/          # 分页（JSON / HTML 两种输出）
+├── cache/             # 缓存（memory / file / redis）+ 类型保真编解码
+├── session/           # 会话（memory / file / redis）+ HttpOnly Cookie
 ├── db/pgx/            # PostgreSQL 驱动（pgx v5）+ 事务
 ├── db/grammar/mysql/  # MySQL 方言（实验性，未在真实库验证）
 ├── scaffold/          # 应用骨架模板（go:embed）

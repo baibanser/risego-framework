@@ -69,6 +69,18 @@ func (c *Index) Users(ctx *rise.Context) (any, error) {
 建表不在框架内，用 [goose](https://github.com/pressly/goose) 或 atlas：
 `database/migrations/` 放迁移脚本，部署前执行 `goose up`。
 
+## 缓存与会话
+
+```go
+n, _ := ctx.Cache().Increment(ctx.Context(), "visits", 1)
+
+s := ctx.Session()
+s.Set("uid", 1)
+```
+
+驱动在 `config/cache.yaml`、`config/session.yaml` 里选 `memory / file / redis`，
+切换只改一个字段，代码不用动。会话在响应写出前自动落盘并同步 Cookie。
+
 ## 配置
 
 - 配置文件：`config/*.yaml`
