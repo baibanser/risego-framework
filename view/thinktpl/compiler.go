@@ -24,7 +24,12 @@ type frame struct {
 }
 
 // Compile 编译模板源码。
+//
+// 进入编译前先把残留的 {block} 摊平成其默认内容：
+// 父模板被单独渲染时没有子模板来覆盖，block 标签本身不该出现在输出里。
 func Compile(src string) (string, error) {
+	src = walkBlocks(src, func(_ string, body string) (string, bool) { return body, true })
+
 	c := &Compiler{}
 	c.scan(src)
 
@@ -116,7 +121,7 @@ func (c *Compiler) handle(body string) {
 		c.closeTag(strings.TrimSpace(t[1:]))
 
 	default:
-		c.openTag(t)
+		c.openTag(body) // 传原始内容，未知标签要原样写回（含空格）
 	}
 }
 

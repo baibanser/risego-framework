@@ -2,8 +2,8 @@
 
 > 日期：2026-12-06 · 目标：复刻 ThinkPHP 模板语法（`{volist}` / `{$var}` / `{:func}`）
 
-已完成：变量输出、过滤器链、函数调用、`volist` / `foreach` / `if` / 比较标签 / `empty` / `include` / `literal` / 注释。
-待完成：`extend` / `block` 布局继承、`switch`、`for`、自定义标签、模板缓存预热。
+已完成：变量输出、过滤器链、函数调用、`volist` / `foreach` / `if` / 比较标签 / `empty` / `include` / `literal` / 注释、**`extend` / `block` 布局继承**。
+待完成：`switch`、`for`、自定义标签、模板缓存预热。
 
 ---
 
@@ -47,7 +47,49 @@
 
 ---
 
-## 三、转义策略：有意改变默认行为
+## 三、布局继承：编译期展开
+
+```html
+<!-- view/layout/base.html -->
+<title>{block name="title"}默认标题{/block}</title>
+{block name="content"}默认内容{/block}
+
+<!-- view/index/index.html -->
+{extend name="layout/base" /}
+{block name="title"}{$title}{/block}
+{block name="content"}<h1>正文</h1>{/block}
+```
+
+**不用 `html/template` 的 `{{define}}`/`{{template}}`。** 原因：同名 `define` 后解析的会覆盖先解析的，而模板加载顺序由目录遍历决定，不可控；`{{template}}` 也没有"子模板未覆盖时用默认值"的语义。
+
+改成**编译期文本展开**：读到 `{extend}` 就加载父模板、用子模板的 block 替换同名 block，产出一份完整源码再交给编译器。顺序由子模板显式指定，行为完全可预测。
+
+### 3.1 多层继承的关键：未覆盖时保留标签
+
+`page → middle → base` 三层时，展开顺序是自底向上的：
+
+```
+base:   {block main}base{/block}
+middle: {extend base}{block main}<div>{block inner}middle{/block}</div>{/block}
+page:   {extend middle}{block inner}page{/block}
+```
+
+处理 `base` 时用的是 middle 的 blocks（只有 `main`）。如果此时把 `main` 内部的 `inner` 标签也摊平掉，page 就再也覆盖不了它了。
+
+所以 `walkBlocks` 的回调返回 `(内容, 是否替换)` 两值：
+
+- `(v, true)` → 替换整块
+- `("", false)` → **保留原标签**
+
+只有真正要替换时才吞掉标签；其余情况原样留给上一层。最后在 `Compile` 入口统一摊平残留标签（父模板被单独渲染时不该输出 `{block}`）。
+
+### 3.2 循环继承要挡住
+
+`a extends b, b extends a` 会让加载器无限递归。`compileWithExtend` 带一个 `seen` 集合，命中就报"循环继承"，而不是栈溢出。
+
+---
+
+## 四、转义策略：有意改变默认行为
 
 | | ThinkPHP | RiseGo |
 |---|---|---|
@@ -60,7 +102,7 @@ TP 的默认不转义是 XSS 的主要来源之一。这里选择跟随 Go 的�
 
 ---
 
-## 四、取值函数 `get`
+## 五、取值函数 `get`
 
 TP 的 `.` 是"什么都能取"：数组键、对象属性、方法。Go 模板的 `.` 只认 map 键和导出字段，且缺键会输出 `<no value>`。
 
@@ -78,7 +120,7 @@ TP 的 `.` 是"什么都能取"：数组键、对象属性、方法。Go 模板�
 
 ---
 
-## 五、支持的语法
+## 六、支持的语法
 
 ```
 {$name}                       变量
@@ -93,6 +135,8 @@ TP 的 `.` 是"什么都能取"：数组键、对象属性、方法。Go 模板�
 {if condition="$age gt 18"}...{elseif condition="..." /}...{else/}...{/if}
 {eq name="x" value="1"}...{/eq}                      还有 neq/gt/lt/egt/elt
 {empty name="list"}...{/empty}                       还有 notempty
+{extend name="layout/base" /}                        布局继承
+{block name="content"}...{/block}
 {include file="public/header" /}
 {literal}...{/literal}                               原样输出
 {// 注释}  {/* 块注释 */}
@@ -102,7 +146,7 @@ TP 的 `.` 是"什么都能取"：数组键、对象属性、方法。Go 模板�
 
 ---
 
-## 六、两个坑
+## 七、三个坑
 
 ### 6.1 函数参数必须加括号
 
@@ -117,13 +161,25 @@ date "Y-m-d" (get . "t")    ✓
 
 第一次跑测试时五个用例一起报 `wrong number of args for str: want 1 got 3`——就是这个原因。
 
-### 6.2 `go/parser` 之外：`strings.Title` 已废弃
+### 7.2 `go/parser` 之外：`strings.Title` 已废弃
 
 字段名首字母大写原本用 `strings.Title`，已被标记废弃，改成手写 `capitalize`。
 
+### 7.3 CSS 的大括号被当成模板标签
+
+```css
+body { font: 15px/1.7 sans-serif; }
+```
+
+第一版把任何 `{...}` 都当标签解析，于是 `font:` 变成一个"未知标签"直接报错——所有带内联样式的页面 500。
+
+修法：只认**已知标签名**（`volist`/`if`/`block`… 共 21 个），其余 `{...}` 原样写回。ThinkPHP 也是同样的处理方式。
+
+注意写回时要用**未 trim 的原始内容**，否则 `{ font: ... }` 会变成 `{font: ...}`，虽然页面上看不出区别，但 diff 会无端变脏。
+
 ---
 
-## 七、验证
+## 八、验证
 
 | 用例 | 结果 |
 |---|---|
@@ -137,6 +193,10 @@ date "Y-m-d" (get . "t")    ✓
 | include、literal、注释 | ✅ |
 | 变量自动转义 + `raw` | ✅ |
 | 编译错误（未闭合 / 未知标签） | ✅ 有明确报错 |
+| `extend` / `block` 基本继承、默认值保留 | ✅ |
+| 多层继承（page → middle → base） | ✅ |
+| 循环继承报错、父模板缺失报错 | ✅ |
+| CSS/JS 大括号原样输出 | ✅ |
 | HTTP 链路（`c.View` → HTML 响应） | ✅ |
 
 `demo9` 实际输出确认过：
@@ -149,14 +209,13 @@ GET /page → <h1>RiseGo 模板示例</h1>
 
 ---
 
-## 八、尚未完成
+## 九、尚未完成
 
 | 能力 | 说明 |
 |---|---|
-| `{extend}` / `{block}` | 布局继承，TP 项目大量使用 |
 | `{switch}` / `{for}` | TP 5.1 较少用 |
 | 自定义标签 | `{mytag}` 注册机制 |
 | 模板缓存 | 生产环境预热 + 文件变动检测 |
 | 模板里的 `{$vo.name|default}` 嵌套取值 | 目前过滤器只作用于整个表达式 |
 
-`extend/block` 优先级最高——没有它，老项目的公共布局没法迁移。`html/template` 的 `{{define}}`/`{{template}}` 可以承接，但 TP 的 block 是"覆盖 + 保留默认"语义，需要一层映射。
+剩下的是锦上添花。核心语法（变量、循环、条件、布局、包含）已经齐了，足够迁移一个真实项目。

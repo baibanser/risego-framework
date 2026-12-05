@@ -87,7 +87,13 @@ func (e *Engine) Reload() error {
 			return err
 		}
 
-		compiled, err := Compile(string(raw))
+		// 先展开 {extend}/{block}，得到一份不含继承的完整模板
+		expanded, err := compileWithExtend(string(raw), name, e.loadNamed, map[string]bool{})
+		if err != nil {
+			return fmt.Errorf("thinktpl: 展开 %s 失败: %w", rel, err)
+		}
+
+		compiled, err := Compile(expanded)
 		if err != nil {
 			return fmt.Errorf("thinktpl: 编译 %s 失败: %w", rel, err)
 		}
@@ -105,6 +111,20 @@ func (e *Engine) Reload() error {
 	e.tmpl = root
 	e.mu.Unlock()
 	return nil
+}
+
+// loadNamed 按模板名读取源码（自动尝试各扩展名）。
+func (e *Engine) loadNamed(name string) (string, error) {
+	name = strings.TrimSuffix(name, ".html")
+	name = strings.TrimSuffix(name, ".tpl")
+
+	for _, ext := range e.exts {
+		path := filepath.Join(e.root, filepath.FromSlash(name)+ext)
+		if raw, err := os.ReadFile(path); err == nil {
+			return string(raw), nil
+		}
+	}
+	return "", fmt.Errorf("thinktpl: 找不到模板 %q", name)
 }
 
 func (e *Engine) match(path string) bool {

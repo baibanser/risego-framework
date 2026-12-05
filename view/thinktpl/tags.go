@@ -5,9 +5,27 @@ import (
 	"strings"
 )
 
-// openTag 处理开始标签。
+// knownTags 是框架认识的标签名。
+//
+// 不在表里的 `{...}` 一律原样输出——CSS 的 `body { font: ... }` 与 JS 的
+// `function () { ... }` 都会命中这个分支。ThinkPHP 也是同样的处理方式。
+var knownTags = map[string]bool{
+	"volist": true, "foreach": true, "if": true, "elseif": true, "else": true,
+	"eq": true, "neq": true, "gt": true, "lt": true, "egt": true, "elt": true,
+	"empty": true, "notempty": true, "include": true, "literal": true,
+	"switch": true, "case": true, "default": true,
+	"block": true, "extend": true, "for": true,
+}
+
+// openTag 处理开始标签。body 是原始内容（未 trim），未知标签需原样写回。
 func (c *Compiler) openTag(body string) {
-	name, attrs := parseTag(body)
+	name, attrs := parseTag(strings.TrimSpace(body))
+
+	if !knownTags[strings.ToLower(name)] {
+		// 不是模板标签（多半是 CSS/JS），原样写回
+		c.emit("{" + body + "}")
+		return
+	}
 
 	switch strings.ToLower(name) {
 	case "volist":

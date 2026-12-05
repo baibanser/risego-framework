@@ -263,7 +263,7 @@ func TestCompileErrors(t *testing.T) {
 	bad := []string{
 		`{volist name="list" id="vo"}没有闭合`,
 		`{if condition="$a gt 1"}没闭合`,
-		`{unknown}标签`,
+		`{/volist}`,
 		`{if condition="$a gt"}表达式不完整`,
 	}
 
@@ -271,6 +271,15 @@ func TestCompileErrors(t *testing.T) {
 		if _, err := thinktpl.Compile(src); err == nil {
 			t.Fatalf("应编译失败: %s", src)
 		}
+	}
+}
+
+// CSS/JS 里的大括号必须原样输出，不能被当成模板标签。
+func TestCSSNotParsedAsTag(t *testing.T) {
+	src := `<style>body { font: 15px/1.7 sans-serif; }</style>`
+	got := render(t, src, nil)
+	if got != src {
+		t.Fatalf("CSS 被误解析: %q", got)
 	}
 }
 
