@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+
+	"github.com/baibanser/risego-framework/config"
+	"github.com/baibanser/risego-framework/log"
 )
 
 // Handler 是控制器方法与路由闭包的统一签名。
@@ -29,6 +32,7 @@ type Context struct {
 	*http.Request
 	Writer http.ResponseWriter
 
+	app       *App              // 所属应用，供 c.Config()/c.Log() 使用
 	routeVars map[string]string // 路由变量（最高优先级）
 	values    map[string]any    // 请求级共享数据（中间件传值）
 
@@ -47,6 +51,7 @@ func NewContext(w http.ResponseWriter, r *http.Request) *Context {
 func (c *Context) reset(w http.ResponseWriter, r *http.Request) {
 	c.Request = r
 	c.Writer = w
+	c.app = nil
 	c.routeVars = nil
 	c.values = nil
 	c.once = sync.Once{}
@@ -86,6 +91,25 @@ func (c *Context) initParams() {
 			}
 		}
 	})
+}
+
+// App 返回所属应用实例。
+func (c *Context) App() *App { return c.app }
+
+// Config 是 c.App().Config() 的快捷方式。
+func (c *Context) Config() *config.Config {
+	if c.app == nil {
+		return config.Default()
+	}
+	return c.app.Config()
+}
+
+// Log 是 c.App().Log() 的快捷方式。
+func (c *Context) Log() *log.Logger {
+	if c.app == nil {
+		return log.Default()
+	}
+	return c.app.Log()
 }
 
 // SetRouteVars 由路由层调用，注入路径变量。

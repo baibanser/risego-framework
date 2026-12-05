@@ -3,25 +3,25 @@ package rise_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 
 	rise "github.com/baibanser/risego-framework"
 	"github.com/baibanser/risego-framework/internal/radix"
 )
 
-// S3 的核心问题：控制器自动路由到底要不要用反射调用？
-// 下面两组基准量化 reflect.Value.Call 的代价，作为 M0 决策依据。
+// 调度方式的成本对比。
+//
+// F3 决策为「显式注册 + 代码生成」，因此这里只保留两条零反射路径：
+// 闭包与方法值。两者都应在 1ns 以内、0 分配。
 
-func benchmarkHandler(*rise.Context) (any, error) { return "ok", nil }
+func benchmarkClosure(*rise.Context) (any, error) { return "ok", nil }
 
 type benchController struct{}
 
 func (b *benchController) Read(c *rise.Context) (any, error) { return "ok", nil }
 
-// 显式注册的 handler：编译期直接调用，零反射。
-func BenchmarkDispatchDirect(b *testing.B) {
-	h := rise.Handler(benchmarkHandler)
+func BenchmarkDispatchClosure(b *testing.B) {
+	h := rise.Handler(benchmarkClosure)
 	ctx := rise.NewContext(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 
 	b.ReportAllocs()
@@ -31,22 +31,21 @@ func BenchmarkDispatchDirect(b *testing.B) {
 	}
 }
 
-// 控制器自动路由：注册期定位方法，运行期仍需 reflect.Value.Call。
-func BenchmarkDispatchReflect(b *testing.B) {
-	m := reflect.ValueOf(&benchController{}).MethodByName("Read")
+func BenchmarkDispatchMethodValue(b *testing.B) {
+	ctl := &benchController{}
+	h := rise.Handler(ctl.Read)
 	ctx := rise.NewContext(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
-	arg := []reflect.Value{reflect.ValueOf(ctx)}
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		_ = m.Call(arg)
+		_, _ = h(ctx)
 	}
 }
 
 func BenchmarkMatchStatic(b *testing.B) {
 	tree := radix.New()
-	tree.Add(http.MethodGet, "/api/v1/user/list", benchmarkHandler)
+	tree.Add(http.MethodGet, "/api/v1/user/list", benchmarkClosure)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -57,7 +56,7 @@ func BenchmarkMatchStatic(b *testing.B) {
 
 func BenchmarkMatchParam(b *testing.B) {
 	tree := radix.New()
-	tree.Add(http.MethodGet, "/api/v1/user/:id/detail", benchmarkHandler)
+	tree.Add(http.MethodGet, "/api/v1/user/:id/detail", benchmarkClosure)
 
 	b.ReportAllocs()
 	b.ResetTimer()

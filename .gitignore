@@ -4,3 +4,5 @@
 runtime/
 bin/
 .env
+.idea/
+.vscode/

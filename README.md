@@ -2,12 +2,13 @@
 
 > 用 Go 复刻 ThinkPHP 5.1 的心智模型，而不是翻译它的代码。
 
-**状态：M0（API 形态验证）已完成，尚未进入 M1。**
+**状态：M1（运行时内核）已完成。** M0 是 API 形态验证，M1 是配置/容器/日志/错误页/测试基座的落地。
 
 - 运行时：Go 1.27+ / PostgreSQL 18
 - 模块：`github.com/baibanser/risego-framework`
 - 许可证：Apache-2.0（拟）
 - 上游规划：[`docs/risego-plan-v1.0.md`](../docs/risego-plan-v1.0.md)
+- M0 评审记录：[`docs/m0-review.md`](docs/m0-review.md)
 
 ---
 
@@ -17,68 +18,140 @@
 
 | 你现在写 | RiseGo 里写 |
 |---|---|
-| `Db::name('user')->where('id', 1)->find()` | `db.Name("user").Where("id", 1).Find(&u)` |
+| `Db::name('user')->where('id', 1)->find()` | `db.Table(conn, "user").Where("id", 1).Find()` |
 | `User::get(1)` / `$user->save()` | `orm.Of[User](conn).Where("id", 1).Find()` / `u.Save()` |
 | `input('id')` | `c.Input("id")` |
 | `return ['a' => 1]`（自动 JSON） | `return map[string]any{"a": 1}` |
+| `Config::get('app.name')` | `config.String("app.name")` 或 `c.Config().String("app.name")` |
+| `Log::error('x')` | `log.Error("x")` 或 `c.Log().Error("x")` |
 | `Route::get('/x', 'index/User/read')` | `app.Get("/x", user.Read)` |
 
 不复用、不翻译任何 PHP 代码，只对齐 **API 名称、参数顺序、行为语义**。
 
-## 当前进度
+## 快速开始
 
-M0 只做了一件事：**在写正式框架前，用 4 个 spike 验证 API 形态**，避免定型后返工。
+```go
+package main
 
-| Spike | 验证内容 | 结论 |
-|---|---|---|
-| S1 | `orm.Model[T]` 链式 + 泛型 CRUD + 嵌入 Base | 形态成立，但 `Find()` 必须返回 `*T` |
-| S2 | `Where(any, ...any)` 八种变参 | 成立，需引入 `db.Cond` 处理括号分组 |
-| S3 | 控制器反射注册 + 路由匹配 | 注册 4.9µs/控制器；但 `reflect.Value.Call` 慢 1000 倍 |
-| S4 | 响应协商 `(any, error)` | 成立，与 TP 行为一致 |
+import (
+	"log"
 
-详细评审记录：[`docs/m0-review.md`](docs/m0-review.md)
+	rise "github.com/baibanser/risego-framework"
+	"github.com/baibanser/risego-framework/exception"
+)
 
-## 跑起来
+func main() {
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(".")); err != nil {
+		log.Fatal(err)
+	}
+	defer app.Close()
+
+	app.SetErrorRenderer(&exception.Renderer{Debug: app.IsDebug()})
+
+	app.Get("/", func(c *rise.Context) (any, error) {
+		return map[string]any{"app": c.Config().String("app.name")}, nil
+	})
+
+	if err := app.Run(); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+配套文件：
+
+```yaml
+# config/app.yaml
+app:
+  name: risego-demo
+  env: local
+  debug: true
+  addr: 127.0.0.1:18080
+log:
+  level: debug
+```
 
 ```bash
-# 全部测试
-go test ./...
-
-# 竞态检测
-go test -race ./...
-
-# 基准
-go test -run=XXX -bench=. -benchmem .
-
-# 四个 spike（每个都是可运行的最小示例）
-go run ./spikes/s1_orm
-go run ./spikes/s2_where
-go run ./spikes/s3_router
-go run ./spikes/s4_response
+# .env —— 真实环境变量永远优先
+APP_DEBUG=true
+DATABASE_HOST=127.0.0.1
 ```
+
+完整可运行示例：[`examples/basic`](examples/basic)。
+
+## 测试
+
+```go
+func TestPing(t *testing.T) {
+	a := risetest.New(t) // 隔离的应用：独立配置、独立容器、静默日志
+	a.Get("/ping", func(c *rise.Context) (any, error) { return "pong", nil })
+
+	w := a.Client().Get("/ping")
+	a.Client().AssertStatus(w, 200)
+}
+```
+
+## 当前进度
+
+| 里程碑 | 内容 | 状态 |
+|---|---|---|
+| M0 | 4 个 API 形态 spike | ✅ 完成，3 处设计修订 |
+| M1 | 配置 / 容器 / 日志 / 错误页 / 测试基座 | ✅ 完成 |
+| M2 | 路由 DSL、分组、URL 反查、参数绑定 | 待开始 |
+| M3 | 数据层（pgx + 查询构造器 + 事务） | 待开始 |
+| M4 | ORM（关联、时间戳、软删除、获取器） | 待开始 |
+| M5 | 验证器 / 分页 / 上传 / Session / Cache | 待开始 |
+| M6 | TP 模板语法引擎 | 待开始 |
+| M7 | 控制台 + 代码生成 | 待开始 |
+
+### M0 的关键结论（已影响设计）
+
+1. **`Find()` 返回 `*T` 而不是 `T`** —— 嵌入的 `Base` 需要 `owner` 指针，按值返回会让 `Save()` 改错对象。
+2. **新增 `db.Cond`** —— 写时复制与闭包构造器冲突，分组内改用原地追加。
+3. **放弃反射调度（F3 = B + C）** —— `reflect.Value.Call` 比直接调用慢约 1000 倍，改为显式注册方法值，M7 用代码生成消除手写成本。
 
 ## 目录
 
 ```
 .
-├── app.go             # App：路由表 + 中间件栈 + 统一异常处理
-├── context.go         # *rise.Context：请求上下文（替代 $this->request）
-├── controller.go      # 控制器方法扫描与注册
-├── errors.go          # HttpError / Abort
-├── group.go           # 路由分组
+├── app.go             # App：生命周期、路由表、中间件、统一错误渲染
+├── context.go         # *rise.Context（替代 $this->request）
 ├── response.go        # 响应协商（return 什么就输出什么）
-├── internal/radix/    # 匹配内核（M2 替换为压缩前缀树）
+├── errors.go          # HttpError / Abort / StatusOf
+├── group.go           # 路由分组
+├── config/            # YAML + 点语法 + env 覆盖
+├── container/         # 服务注册表（并发安全、循环依赖检测）
+├── log/               # 分级日志、按日分文件、JSON 输出
+├── exception/         # 调试错误页（堆栈 + 请求信息）
+├── risetest/          # 隔离测试应用与请求客户端
 ├── db/                # 连接抽象 + 查询构造器
-│   └── mock/          # M0 录音式驱动，M3 由 pgx 实现同一接口
+│   └── mock/          # 录音式驱动（M3 由 pgx 实现同一接口）
 ├── orm/               # Model[T] + 元数据 + Base
+├── internal/radix/    # 路由匹配内核
 ├── spikes/            # 4 个可运行的形态验证程序
-└── docs/              # M0 评审记录
+└── examples/basic/    # 最小可运行应用
 ```
 
 ## 设计原则
 
 1. **心智同构，语法 Go 化** —— 同名、同参数序、同返回语义优先。
-2. **魔术只在启动期** —— 运行时零反射分析，只有查表与调用。
-3. **显式优于隐式** —— 请求状态经 `*Context` 显式流转。
+2. **魔术只在启动期** —— 运行时零反射；路由注册是普通函数调用。
+3. **显式优于隐式** —— 请求状态经 `*Context` 显式流转，依赖在 `Boot` 时装配。
 4. **平台能力替代框架配置** —— 编译期能解决的，不设开关。
 5. **任何抽象都能漏底** —— `app.Handler()` 永远是一个 `http.Handler`。
+
+## 开发
+
+```bash
+go test ./...                 # 全部测试
+go test -race ./...           # 竞态检测
+go test -run=XXX -bench=. -benchmem .
+
+go run ./spikes/s1_orm        # 4 个形态验证程序
+go run ./spikes/s2_where
+go run ./spikes/s3_router
+go run ./spikes/s4_response
+
+cd examples/basic && go run . # 启动示例（127.0.0.1:18080）
+```

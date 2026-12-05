@@ -61,10 +61,8 @@ func TestNegotiateResponsePassthrough(t *testing.T) {
 	}
 }
 
-// S3：控制器反射注册 + 调度。
-type UserController struct {
-	prefix string
-}
+// 控制器：方法值直接满足 rise.Handler，零反射、编译期类型检查。
+type UserController struct{}
 
 func (c *UserController) Index(ctx *rise.Context) (any, error) {
 	return "index page", nil
@@ -78,16 +76,16 @@ func (c *UserController) Save(ctx *rise.Context) (any, error) {
 	return nil, rise.Abort(400, "name required")
 }
 
-func (c *UserController) UserInfo(ctx *rise.Context) any {
-	return map[string]any{"action": "user_info"}
-}
-
-// 签名不合法的方法应被忽略，而不是运行期炸掉。
-func (c *UserController) Helper(a int) int { return a }
-
 func newApp() *rise.App {
 	app := rise.New()
-	app.Controller("/user", &UserController{})
+	ctl := &UserController{}
+
+	// 显式注册：一行一个方法，签名不符在编译期就报错
+	app.Get("/user", ctl.Index)
+	app.Get("/user/index", ctl.Index)
+	app.Get("/user/read", ctl.Read)
+	app.Post("/user/save", ctl.Save)
+
 	app.Get("/ping", func(c *rise.Context) (any, error) { return "pong", nil })
 	app.Get("/user/:id", func(c *rise.Context) (any, error) {
 		return map[string]any{"id": c.Param("id")}, nil
@@ -102,24 +100,24 @@ func do(app http.Handler, method, path string) *httptest.ResponseRecorder {
 	return w
 }
 
-func TestControllerRouting(t *testing.T) {
+func TestMethodValueRouting(t *testing.T) {
 	app := newApp()
 
 	cases := []struct {
-		path string
-		code int
-		body string
+		method string
+		path   string
+		code   int
+		body   string
 	}{
-		{"/user", 200, "index page"},
-		{"/user/index", 200, "index page"},
-		{"/user/read?id=7", 200, `{"action":"read","id":"7"}`},
-		{"/user/save", 400, `{"code":400,"msg":"name required"}`},
-		{"/user/user_info", 200, `{"action":"user_info"}`},
+		{http.MethodGet, "/user", 200, "index page"},
+		{http.MethodGet, "/user/index", 200, "index page"},
+		{http.MethodGet, "/user/read?id=7", 200, `{"action":"read","id":"7"}`},
+		{http.MethodPost, "/user/save", 400, `{"code":400,"msg":"name required"}`},
 	}
 
 	for _, c := range cases {
-		t.Run(c.path, func(t *testing.T) {
-			w := do(app, http.MethodGet, c.path)
+		t.Run(c.method+" "+c.path, func(t *testing.T) {
+			w := do(app, c.method, c.path)
 			if w.Code != c.code {
 				t.Fatalf("状态码 want %d got %d body=%s", c.code, w.Code, w.Body.String())
 			}
@@ -127,6 +125,14 @@ func TestControllerRouting(t *testing.T) {
 				t.Fatalf("body want %q got %q", c.body, w.Body.String())
 			}
 		})
+	}
+}
+
+// 方法隔离：GET 注册的路由不能被 POST 命中。
+func TestMethodIsolation(t *testing.T) {
+	app := newApp()
+	if w := do(app, http.MethodPost, "/user/read"); w.Code != 404 {
+		t.Fatalf("POST 不应命中 GET 路由，实际 %d", w.Code)
 	}
 }
 

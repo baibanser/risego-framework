@@ -1,6 +1,10 @@
 package rise
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"net/http"
+)
 
 // HttpError 是一次可映射为 HTTP 响应的业务/框架错误。
 // 对应 ThinkPHP 的 abort() / HttpException。
@@ -21,6 +25,24 @@ func (e *HttpError) Error() string {
 }
 
 func (e *HttpError) Unwrap() error { return e.Err }
+
+// StatusOf 把 error 映射为 HTTP 状态码与消息。
+// 非 HttpError 一律视为 500，避免把内部错误细节泄漏给客户端。
+func StatusOf(err error) (code int, msg string) {
+	code = 500
+	msg = "internal server error"
+
+	var he *HttpError
+	if errors.As(err, &he) {
+		code = he.Code
+		if he.Msg != "" {
+			msg = he.Msg
+		} else {
+			msg = http.StatusText(code)
+		}
+	}
+	return code, msg
+}
 
 // Abort 构造一个带状态码的错误，交给统一异常处理器。
 //
