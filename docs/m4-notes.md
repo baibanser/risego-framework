@@ -4,7 +4,15 @@
 
 M4 拆成两批做：**先做与"数据正确性"直接相关的三项**（时间戳、软删除、脏检查），再做关联与取值器。原因是关联依赖前者的字段元数据，顺序反了要返工。
 
-本轮完成：自动时间戳、软删除、脏检查（顺带修掉 M0 记录的 F8）。
+**完成顺序**（按数据流的依赖关系自底向上）：
+
+```
+类型转换  →  取值器 / 输出  →  模型事件  →  关联与预载
+（值怎么变）  （值怎么出）     （何时触发）   （值怎么连）
+```
+
+已完成第一批（时间戳 / 软删除 / 脏检查）与第二批（类型转换 / 取值器 / 输出）。
+第三批（事件）与第四批（关联）待做。
 
 ---
 
@@ -28,6 +36,10 @@ type Article struct {
 | 软删除 | 嵌入 `SoftDeletes` | `Delete()` 写 `deleted_at`；查询自动加 `IS NULL` |
 | 恢复 | `Restore()` | 置空 `deleted_at` |
 | 查已删除 | `WithTrashed()` / `OnlyTrashed()` | 去掉/反转软删除条件 |
+| 类型转换 | tag `cast:"json,array,timestamp,datetime,bool"` | 读写两端自动编解码 |
+| 获取器 | 方法 `GetXxxAttr(v any) any` | `Attr()` / `ToMap()` 时生效 |
+| 修改器 | 方法 `SetXxxAttr(v any) any` | `SetAttr()` 时生效 |
+| 输出控制 | `Hidden` / `Visible` / `Append` | 查询级与实例级都支持 |
 
 ---
 
@@ -84,15 +96,81 @@ orm.SoftDeletes   // 内含 DeletedAt *time.Time `db:"deleted_at"`
 
 ---
 
-## 四、尚未完成（M4 后半）
+## 四、类型转换与取值器（第二批）
+
+### 4.1 cast 只保留 Go 真正需要的几种
+
+Go 的字段本身有类型，所以 TP 里大部分 cast（integer/float/boolean）在 Go 里是多余的。
+真正需要的是「数据库表示」与「Go 表示」不一致的几种：
+
+| cast | 数据库 | Go |
+|---|---|---|
+| `json` | `jsonb` / `text` | `map` / `slice` / `struct` |
+| `array` | `text`（逗号分隔） | `[]string` |
+| `timestamp` | `int`（Unix 秒） | `time.Time` |
+| `datetime` | `text` | `time.Time` |
+| `bool` | `int`(0/1) | `bool` |
+
+### 4.2 获取器靠「约定方法 + 启动期扫描」
+
+```go
+func (p *Profile) GetNicknameAttr(v any) any { return "<" + fmt.Sprint(v) + ">" }
+func (p *Profile) SetPasswordAttr(v any) any { return "hashed:" + fmt.Sprint(v) }
+```
+
+`meta` 构建时扫描 `*T` 的方法集（注意必须是指针方法集，值类型看不到指针接收者），
+把 `GetXxxAttr` → 列名 `xxx` 存进 map。运行期只查 map + `reflect.Call`，不再做方法名匹配。
+
+签名统一成 `func(v any) any`：Go 无法表达可变签名，固定下来反而让实现者少纠结。
+TP 的 `getXxxAttr($value, $data)` 里的 `$data`（整行数据）没有提供——需要整行时可以在
+获取器里访问 `p.Attr(...)`，因为方法接收者就是模型本身。
+
+### 4.3 「属性访问自动套获取器」只能降级
+
+这是 Go 与 PHP 最本质的差异之一：
+
+```php
+$user->nickname;            // TP：自动触发 getNicknameAttr
+```
+```go
+u.Nickname                  // Go：原始值，不触发
+u.Attr("nickname")          // 显式调用才触发
+```
+
+不是做不到，是 Go 不允许拦截字段访问。这是 L2 级形变，已写进迁移指南的「已知差异」。
+
+---
+
+## 五、第二个坑：脏检查对 map/slice 失效
+
+```go
+got.Meta["level"] = 9
+got.Save()          // 什么都没更新，也不报错
+```
+
+原因：快照存的是 `rv.Field(i).Interface()`，对 map 来说那是**引用**。
+改 map 内容等于同时改了快照，`DeepEqual` 永远相等，脏检查认为"没变化"。
+
+修正：**快照存「可写入数据库的形式」而不是 Go 值**。
+
+- `json` 字段存 `json.Marshal` 后的 bytes
+- `array` 字段存 `"a,b,c"` 字符串
+- 普通字段存原值
+
+`changedData` 同样先把当前值编码再比较。附带好处：时间、浮点等类型差异也不会误判。
+代价是每次 `Save()` 多做一次编码——`Save` 不是热路径，可以接受。
+
+这个坑和上一批的 `int64 vs int` 是同一类问题：**快照必须存「稳定表示」，不能存「当前对象」**。
+
+---
+
+## 六、尚未完成（M4 后半）
 
 | 能力 | 说明 | 优先级 |
 |---|---|---|
+| 模型事件 | `before_insert` 等 10 个钩子 | 中（先做，关联写入要复用） |
 | 模型关联（7 类） | `HasOne/HasMany/BelongsTo/BelongsToMany/Morph*` + 预载 `With("Posts")` | 高 |
 | 关联统计 | `WithCount/WithSum/...` | 中 |
-| 类型转换 | tag `cast:"int,json,datetime"` | 中 |
-| 获取器 / 修改器 | 约定方法 `GetXxxAttr` + 启动期扫描 | 高（TP 心智核心） |
-| 模型事件 | `before_insert` 等 10 个 | 中 |
 | 查询范围 | `scope` / `search` | 低 |
 
 其中**关联**与**获取器**是 TP 心智最重的两块，也是最容易"形变"的地方：

@@ -2,6 +2,7 @@ package orm
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -33,6 +34,10 @@ type Base struct {
 	conn   db.Conn
 	exists bool
 	origin map[string]any // 加载时的字段快照，用于脏检查
+
+	hidden   map[string]bool // 输出时隐藏的列
+	visible  map[string]bool // 输出时只保留的列
+	appended []string        // 输出时追加的虚拟字段
 }
 
 // SoftDeletes 嵌入后即获得软删除能力。
@@ -72,7 +77,10 @@ func (b *Base) insert(rv reflect.Value, mt *meta) error {
 	setTimeField(rv, mt.CreatedIndex, now)
 	setTimeField(rv, mt.UpdatedIndex, now)
 
-	data := extractData(rv, mt, false)
+	data, err := extractData(rv, mt, false)
+	if err != nil {
+		return err
+	}
 	if mt.PKIndex >= 0 && rv.Field(mt.PKIndex).IsZero() {
 		delete(data, mt.PK)
 	}
@@ -82,7 +90,7 @@ func (b *Base) insert(rv reflect.Value, mt *meta) error {
 		return err
 	}
 	if mt.PKIndex >= 0 && rv.Field(mt.PKIndex).IsZero() {
-		setField(rv.Field(mt.PKIndex), id)
+		_ = setField(rv.Field(mt.PKIndex), id)
 	}
 
 	b.exists = true
@@ -95,7 +103,10 @@ func (b *Base) update(rv reflect.Value, mt *meta) error {
 		return errNoPrimaryKey
 	}
 
-	data := changedData(rv, mt, b.origin)
+	data, err := changedData(rv, mt, b.origin)
+	if err != nil {
+		return err
+	}
 	if len(data) == 0 {
 		return nil // 没有变化，不产生 SQL（也不刷新 updated_at，与 TP 一致）
 	}
@@ -107,7 +118,7 @@ func (b *Base) update(rv reflect.Value, mt *meta) error {
 		data[mt.UpdatedAt] = rv.Field(mt.UpdatedIndex).Interface()
 	}
 
-	_, err := tableOf(b).Where(mt.PK, rv.Field(mt.PKIndex).Interface()).Update(data)
+	_, err = tableOf(b).Where(mt.PK, rv.Field(mt.PKIndex).Interface()).Update(data)
 	if err != nil {
 		return err
 	}
@@ -212,7 +223,7 @@ func setTimeField(rv reflect.Value, index int, t time.Time) {
 }
 
 // changedData 比较加载时的快照，只返回变化过的列。
-func changedData(rv reflect.Value, mt *meta, origin map[string]any) map[string]any {
+func changedData(rv reflect.Value, mt *meta, origin map[string]any) (map[string]any, error) {
 	data := make(map[string]any, 4)
 
 	for _, f := range mt.Fields {
@@ -220,14 +231,33 @@ func changedData(rv reflect.Value, mt *meta, origin map[string]any) map[string]a
 		if f.PK || f.Column == mt.CreatedAt || f.Column == mt.UpdatedAt {
 			continue
 		}
-		cur := rv.Field(f.Index).Interface()
+		// 用「可写入数据库的形式」比较，而不是 Go 值本身。
+		// 原因：map / slice 是引用类型，快照存引用等于没存——
+		// 改了 map 内容，快照也跟着变，脏检查永远认为"没变化"。
+		encoded, err := encodeField(f, rv)
+		if err != nil {
+			return nil, err
+		}
 		old, ok := origin[f.Column]
-		if !ok || !equalValue(cur, old) {
-			data[f.Column] = cur
+		if !ok || !equalValue(encoded, old) {
+			data[f.Column] = encoded
 		}
 	}
 
-	return data
+	return data, nil
+}
+
+// encodeField 按 cast 规则把字段值转成可写库的形式。
+func encodeField(f fieldMeta, rv reflect.Value) (any, error) {
+	val := rv.Field(f.Index)
+	if f.Cast == "" {
+		return val.Interface(), nil
+	}
+	encoded, err := castEncode(f.Cast, val)
+	if err != nil {
+		return nil, fmt.Errorf("orm: encode %s: %w", f.Column, err)
+	}
+	return encoded, nil
 }
 
 func equalValue(a, b any) bool {
@@ -237,11 +267,18 @@ func equalValue(a, b any) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// snapshot 记录当前字段值，用于下次保存时做脏检查。
+// snapshot 记录当前字段「可写库形式」的值，用于下次保存时做脏检查。
+//
+// 必须编码后再存：map/slice 是引用类型，直接存引用会让快照随字段一起变化，
+// 脏检查就永远检测不到修改。
 func snapshot(rv reflect.Value, mt *meta) map[string]any {
 	out := make(map[string]any, len(mt.Fields))
 	for _, f := range mt.Fields {
-		out[f.Column] = rv.Field(f.Index).Interface()
+		encoded, err := encodeField(f, rv)
+		if err != nil {
+			encoded = rv.Field(f.Index).Interface()
+		}
+		out[f.Column] = encoded
 	}
 	return out
 }

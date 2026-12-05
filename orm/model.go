@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -19,6 +20,10 @@ type Model[T any] struct {
 	conn db.Conn
 	q    *db.Query
 	meta *meta
+
+	hidden   []string
+	visible  []string
+	appended []string
 }
 
 // Of 创建绑定到某个模型的查询入口。
@@ -132,6 +137,27 @@ func (m *Model[T]) Offset(offset int) *Model[T] {
 	return &n
 }
 
+// Hidden 指定输出时隐藏的列（对应 ThinkPHP 的 hidden()）。
+func (m *Model[T]) Hidden(columns ...string) *Model[T] {
+	n := *m
+	n.hidden = append(append([]string{}, m.hidden...), columns...)
+	return &n
+}
+
+// Visible 指定输出时只保留的列（对应 ThinkPHP 的 visible()）。
+func (m *Model[T]) Visible(columns ...string) *Model[T] {
+	n := *m
+	n.visible = append(append([]string{}, m.visible...), columns...)
+	return &n
+}
+
+// Append 指定输出时追加的虚拟字段（对应 ThinkPHP 的 append()）。
+func (m *Model[T]) Append(columns ...string) *Model[T] {
+	n := *m
+	n.appended = append(append([]string{}, m.appended...), columns...)
+	return &n
+}
+
 // ToSQL 返回当前查询生成的 SQL（对应 fetchSql）。
 func (m *Model[T]) ToSQL() (string, []any) { return m.q.ToSQL() }
 
@@ -148,7 +174,7 @@ func (m *Model[T]) Find() (*T, error) {
 	if row == nil {
 		return nil, nil
 	}
-	return decodeInto[T](row, m.conn, true), nil
+	return m.decode(row)
 }
 
 // Select 返回全部记录。
@@ -159,7 +185,11 @@ func (m *Model[T]) Select() ([]*T, error) {
 	}
 	out := make([]*T, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, decodeInto[T](row, m.conn, true))
+		v, err := m.decode(row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
 	}
 	return out, nil
 }
@@ -180,7 +210,10 @@ func (m *Model[T]) Create(ptr *T) error {
 	setTimeField(rv, mt.CreatedIndex, now)
 	setTimeField(rv, mt.UpdatedIndex, now)
 
-	data := extractData(rv, mt, false)
+	data, err := extractData(rv, mt, false)
+	if err != nil {
+		return err
+	}
 	if mt.PKIndex >= 0 && rv.Field(mt.PKIndex).IsZero() {
 		delete(data, mt.PK)
 	}
@@ -190,7 +223,7 @@ func (m *Model[T]) Create(ptr *T) error {
 		return err
 	}
 	if mt.PKIndex >= 0 && rv.Field(mt.PKIndex).IsZero() {
-		setField(rv.Field(mt.PKIndex), id)
+		_ = setField(rv.Field(mt.PKIndex), id)
 	}
 	bindBase(rv, mt, m.conn, true, snapshot(rv, mt))
 	return nil
@@ -207,7 +240,10 @@ func (m *Model[T]) Update(ptr *T) (int64, error) {
 		return 0, errNoPrimaryKey
 	}
 	pkVal := rv.Field(mt.PKIndex).Interface()
-	data := extractData(rv, mt, true)
+	data, err := extractData(rv, mt, true)
+	if err != nil {
+		return 0, err
+	}
 	return m.q.Table(mt.Table).Where(mt.PK, pkVal).Update(data)
 }
 
@@ -225,8 +261,8 @@ func (m *Model[T]) Delete(ptr *T) (int64, error) {
 	return m.q.Table(mt.Table).Where(mt.PK, pkVal).Delete()
 }
 
-// decodeInto 把一行数据解码成 *T，并绑定嵌入的 Base。
-func decodeInto[T any](row map[string]any, conn db.Conn, exists bool) *T {
+// decode 把一行数据解码成 *T，应用类型转换与输出配置。
+func (m *Model[T]) decode(row map[string]any) (*T, error) {
 	v := new(T)
 	rv := reflect.ValueOf(v).Elem()
 	mt := metaOf(rv.Type())
@@ -236,13 +272,42 @@ func decodeInto[T any](row map[string]any, conn db.Conn, exists bool) *T {
 		if !ok {
 			continue
 		}
-		setField(rv.Field(mt.Fields[idx].Index), val)
+		f := mt.Fields[idx]
+		fv := rv.Field(f.Index)
+
+		if f.Cast != "" {
+			handled, err := castDecode(f.Cast, val, fv)
+			if handled {
+				if err != nil {
+					return nil, fmt.Errorf("orm: decode %s: %w", col, err)
+				}
+				continue
+			}
+		}
+		if err := setField(fv, val); err != nil {
+			return nil, fmt.Errorf("orm: decode %s: %w", col, err)
+		}
 	}
 
 	// 快照必须取自「解码后的结构体字段」，而不是原始行：
 	// 原始行里是 int64，字段可能是 int，类型不一致会让脏检查误判为"每次都变了"。
-	bindBase(rv, mt, conn, exists, snapshot(rv, mt))
-	return v
+	bindBase(rv, mt, m.conn, true, snapshot(rv, mt))
+	m.applyOutput(rv, mt)
+	return v, nil
+}
+
+// applyOutput 把查询级 hidden/visible/append 配置挂到模型实例上。
+func (m *Model[T]) applyOutput(rv reflect.Value, mt *meta) {
+	if mt.BaseIndex < 0 {
+		return
+	}
+	b, ok := rv.Field(mt.BaseIndex).Addr().Interface().(*Base)
+	if !ok {
+		return
+	}
+	b.Hidden(m.hidden...)
+	b.Visible(m.visible...)
+	b.Append(m.appended...)
 }
 
 func bindBase(rv reflect.Value, mt *meta, conn db.Conn, exists bool, origin map[string]any) {
@@ -259,21 +324,25 @@ func bindBase(rv reflect.Value, mt *meta, conn db.Conn, exists bool, origin map[
 	b.origin = origin
 }
 
-func extractData(rv reflect.Value, mt *meta, skipPK bool) map[string]any {
+func extractData(rv reflect.Value, mt *meta, skipPK bool) (map[string]any, error) {
 	data := make(map[string]any, len(mt.Fields))
 	for _, f := range mt.Fields {
 		if skipPK && f.PK {
 			continue
 		}
-		data[f.Column] = rv.Field(f.Index).Interface()
+		encoded, err := encodeField(f, rv)
+		if err != nil {
+			return nil, err
+		}
+		data[f.Column] = encoded
 	}
-	return data
+	return data, nil
 }
 
-func setField(fv reflect.Value, val any) {
+func setField(fv reflect.Value, val any) error {
 	if val == nil {
 		fv.SetZero()
-		return
+		return nil
 	}
 
 	switch fv.Kind() {
@@ -297,8 +366,17 @@ func setField(fv reflect.Value, val any) {
 					fv.Set(reflect.ValueOf(parsed))
 				}
 			}
+			return nil
 		}
+		// 同类型直接赋值（例如从 JSON body 解码而来）
+		rv := reflect.ValueOf(val)
+		if rv.Type().AssignableTo(fv.Type()) {
+			fv.Set(rv)
+			return nil
+		}
+		return fmt.Errorf("orm: cannot assign %T to %s", val, fv.Type())
 	}
+	return nil
 }
 
 func toString(v any) string {

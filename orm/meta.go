@@ -14,6 +14,7 @@ type fieldMeta struct {
 	Index  int    // 结构体字段序号
 	Name   string // Go 字段名
 	PK     bool
+	Cast   string // 类型转换：json/array/timestamp/datetime/bool
 }
 
 // meta 是每个模型类型构建一次的元数据，运行期只查表、不再反射分析。
@@ -35,6 +36,10 @@ type meta struct {
 	SoftBaseIndex int    // 嵌入 SoftDeletes 的字段序号，-1 表示不支持软删除
 	SoftDelete    string // 软删除列名
 	SoftIndex     int    // 软删除字段序号
+
+	// 获取器 / 修改器：列名 → 方法序号（基于 *T 的方法集）
+	Getters map[string]int
+	Setters map[string]int
 }
 
 var metaCache sync.Map // reflect.Type → *meta
@@ -70,6 +75,8 @@ func buildMeta(t reflect.Type) *meta {
 		UpdatedIndex:  -1,
 		SoftBaseIndex: -1,
 		SoftIndex:     -1,
+		Getters:       map[string]int{},
+		Setters:       map[string]int{},
 	}
 
 	for i := range t.NumField() {
@@ -99,7 +106,7 @@ func buildMeta(t reflect.Type) *meta {
 			col = snake(f.Name)
 		}
 
-		fm := fieldMeta{Column: col, Index: i, Name: f.Name}
+		fm := fieldMeta{Column: col, Index: i, Name: f.Name, Cast: f.Tag.Get("cast")}
 
 		if pk := f.Tag.Get("pk"); pk == "true" || pk == "1" {
 			fm.PK = true
@@ -123,6 +130,8 @@ func buildMeta(t reflect.Type) *meta {
 		m.Fields = append(m.Fields, fm)
 	}
 
+	scanAccessors(t, m)
+
 	// 没有显式标注时，约定主键为 id
 	if m.PKIndex < 0 {
 		for _, f := range m.Fields {
@@ -134,6 +143,46 @@ func buildMeta(t reflect.Type) *meta {
 		}
 	}
 	return m
+}
+
+// scanAccessors 扫描 GetXxxAttr / SetXxxAttr 约定方法。
+//
+// 必须基于 *T 的方法集：模型方法通常是指针接收者，值类型看不到它们。
+// 扫描只在元数据构建时做一次（每个类型），运行期只查 map。
+func scanAccessors(t reflect.Type, m *meta) {
+	pt := reflect.PointerTo(t)
+
+	for i := range pt.NumMethod() {
+		method := pt.Method(i)
+		name := method.Name
+
+		var kind string
+		switch {
+		case strings.HasPrefix(name, "Get") && strings.HasSuffix(name, "Attr"):
+			kind = "get"
+		case strings.HasPrefix(name, "Set") && strings.HasSuffix(name, "Attr"):
+			kind = "set"
+		default:
+			continue
+		}
+
+		col := snake(name[3 : len(name)-4])
+		if col == "" {
+			continue
+		}
+
+		// 签名必须是 func(v any) any
+		ft := method.Type
+		if ft.NumIn() != 2 || ft.NumOut() != 1 {
+			continue
+		}
+
+		if kind == "get" {
+			m.Getters[col] = i
+		} else {
+			m.Setters[col] = i
+		}
+	}
 }
 
 // hasSoftDelete 报告该模型是否支持软删除。

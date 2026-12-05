@@ -1,0 +1,157 @@
+package orm
+
+import (
+	"fmt"
+	"reflect"
+)
+
+var anyType = reflect.TypeOf((*any)(nil)).Elem()
+
+// Attr 按列名读取字段值，并套用获取器与类型转换。
+//
+//	u.Nickname          // 原始值，不触发获取器
+//	u.Attr("nickname")  // 触发 GetNicknameAttr
+//
+// 这是 Go 与 ThinkPHP 的一处必要偏离：Go 不允许拦截字段访问，
+// 所以「属性读取自动套获取器」只能降级为显式调用。
+func (b *Base) Attr(column string) any {
+	rv, mt, ok := b.reflect()
+	if !ok {
+		return nil
+	}
+
+	if idx, ok := mt.ColIndex[column]; ok {
+		return b.attrOf(rv, mt, mt.Fields[idx])
+	}
+	// 虚拟字段（只存在于获取器里，没有对应列）
+	if gi, ok := mt.Getters[column]; ok {
+		return callMethod(rv, gi, nil)
+	}
+	return nil
+}
+
+// SetAttr 按列名写字段值，并套用修改器与类型转换。
+func (b *Base) SetAttr(column string, v any) error {
+	rv, mt, ok := b.reflect()
+	if !ok {
+		return errNotBound
+	}
+
+	idx, exists := mt.ColIndex[column]
+	if !exists {
+		return fmt.Errorf("orm: unknown column %q", column)
+	}
+	f := mt.Fields[idx]
+	fv := rv.Field(f.Index)
+
+	// 修改器先跑
+	if si, ok := mt.Setters[column]; ok {
+		v = callMethod(rv, si, v)
+	}
+
+	if f.Cast != "" {
+		if handled, err := castDecode(f.Cast, v, fv); handled {
+			return err
+		}
+	}
+	return setField(fv, v)
+}
+
+// ToMap 把模型转成 map（对应 ThinkPHP 的 toArray）。
+//
+// 会依次应用：可见/隐藏过滤 → 获取器 → 追加字段。
+// 直接用于 JSON 响应时，等价于 TP 的模型输出。
+func (b *Base) ToMap() map[string]any {
+	rv, mt, ok := b.reflect()
+	if !ok {
+		return nil
+	}
+
+	out := make(map[string]any, len(mt.Fields)+len(b.appended))
+
+	for _, f := range mt.Fields {
+		if len(b.visible) > 0 && !b.visible[f.Column] {
+			continue
+		}
+		if b.hidden[f.Column] {
+			continue
+		}
+		out[f.Column] = b.attrOf(rv, mt, f)
+	}
+
+	for _, col := range b.appended {
+		if b.hidden[col] {
+			continue
+		}
+		if gi, ok := mt.Getters[col]; ok {
+			out[col] = callMethod(rv, gi, nil)
+		}
+	}
+	return out
+}
+
+// Hidden 在输出时隐藏指定列（实例级）。
+func (b *Base) Hidden(columns ...string) *Base {
+	if b.hidden == nil {
+		b.hidden = map[string]bool{}
+	}
+	for _, c := range columns {
+		b.hidden[c] = true
+	}
+	return b
+}
+
+// Visible 只输出指定列（实例级），优先级高于 Hidden。
+func (b *Base) Visible(columns ...string) *Base {
+	if b.visible == nil {
+		b.visible = map[string]bool{}
+	}
+	for _, c := range columns {
+		b.visible[c] = true
+	}
+	return b
+}
+
+// Append 在输出时追加虚拟字段（实例级），取值来自同名获取器。
+func (b *Base) Append(columns ...string) *Base {
+	b.appended = append(b.appended, columns...)
+	return b
+}
+
+// ── 内部 ────────────────────────────────────────────────────────────
+
+func (b *Base) reflect() (reflect.Value, *meta, bool) {
+	if b.owner == nil {
+		return reflect.Value{}, nil, false
+	}
+	rv := reflect.ValueOf(b.owner).Elem()
+	return rv, metaOf(rv.Type()), true
+}
+
+// attrOf 读取一个字段并套用获取器。
+func (b *Base) attrOf(rv reflect.Value, mt *meta, f fieldMeta) any {
+	raw := rv.Field(f.Index).Interface()
+	if gi, ok := mt.Getters[f.Column]; ok {
+		return callMethod(rv, gi, raw)
+	}
+	return raw
+}
+
+// callMethod 调用 GetXxxAttr / SetXxxAttr 约定方法。
+//
+// 参数与返回值统一按 any 传递：Go 无法表达可变签名，
+// 固定成 (any) any 反而让实现者少纠结。
+func callMethod(rv reflect.Value, methodIndex int, arg any) any {
+	var in reflect.Value
+	if arg == nil {
+		in = reflect.Zero(anyType)
+	} else {
+		in = reflect.ValueOf(arg)
+	}
+
+	out := rv.Addr().Method(methodIndex).Call([]reflect.Value{in})
+	if len(out) != 1 {
+		return nil
+	}
+	return out[0].Interface()
+}
