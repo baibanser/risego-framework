@@ -32,6 +32,10 @@
 - **pprof 诊断端点** `http/pprof`：`Middleware(Options{Enabled})` 挂载
   `/debug/pprof/*`（CPU/heap/goroutine/trace 等），默认关闭；
   处理器来自标准库 net/http/pprof，命中后走官方短路通道
+- **控制器绑定** `app.Bind("/blog", &Blog{})`（TP bind + 控制器动作）：
+  动作方法批量注册到前缀——`GetXxx`=GET、`PostXxx`=POST、裸动作=任意动词；
+  动作名转 snake_case 路径段（`UserInfo` → `/blog/user_info`）；
+  自动命名 `blog.read` 可直接 `app.URL` 反查；签名不符启动期 panic
 - **CSRF 表单令牌**（TP `token`/`checkToken`）：`http/csrf` 包三件套——
   `csrf.Middleware()` 全站防护（非幂等请求统一校验，失败 403 短路，
   支持 `X-CSRF-Token` 请求头供 Ajax/JSON）；验证器 `token` 规则

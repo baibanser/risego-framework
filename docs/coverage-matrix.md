@@ -212,7 +212,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 变量规则 | `:name` / `[:name]` | 同 | ✅ |
 | 405 / OPTIONS | 自动 | 同 | ✅ |
 | 域名路由 | `Route::domain` | `Domain(name, fn)`：精确 / `*.example.com` 泛子域 / `*` 兜底；`PanDomain()`、`DomainSuffix()` | ✅ |
-| 路由绑定 `bind` | 同名 | — | ❌ |
+| 控制器绑定（TP bind + 动作） | `Route::bind` | `app.Bind("/blog", &Blog{})`：动作方法批量注册到前缀（GetXxx=GET、其余=任意动词），snake_case 路径，自动命名 `blog.read` | ✅ |
 | 注解路由 | `@route` | 代码生成 `route:gen` | 🔵 ADR-17 |
 | 路由缓存 | `route_check_cache` | — | 🔵 P4 平台能力替代 |
 | 多模块自动解析 | `/index/user/read` | `/index/user/read/id/1` 自动解析，支持 default_module/deny_module_list/url_convert | ✅ |
@@ -349,11 +349,11 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 |---|---|---|
 | 查询构造器 | ~96% | `replace` 插入 |
 | ORM 模型 | ~99% | 事件钩子细节 |
-| 路由 | ~97% | 路由绑定 `bind`、路由别名 |
+| 路由 | ~98% | 路由别名 |
 | 请求/响应 | ~96% | — |
 | 模板 | ~96% | `assign`（数据应在控制器准备）、自定义标签库 |
 | 验证器 | ~98% | — |
 | 横切 | ~99% | — |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-07（第五批次：CSRF 表单令牌；第六批次：WhereXor、pprof）
+> 本表最后更新：2026-12-07（第六批次：WhereXor、pprof；第七批次：控制器绑定 Bind）
