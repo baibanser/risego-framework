@@ -14,6 +14,7 @@ type Compiler struct {
 	out    strings.Builder
 	scopes []map[string]string // TP 变量名 → Go 模板表达式
 	stack  []frame             // 未闭合的标签，用于校验配对
+	libs   map[string]Tag      // 自定义标签库：小写标签名 → 定义
 	err    error
 }
 
@@ -24,14 +25,19 @@ type frame struct {
 	extraEnd bool
 }
 
-// Compile 编译模板源码。
+// Compile 编译模板源码。libs 是可选的自定义标签库（见 taglib.go）。
 //
 // 进入编译前先把残留的 {block} 摊平成其默认内容：
 // 父模板被单独渲染时没有子模板来覆盖，block 标签本身不该出现在输出里。
-func Compile(src string) (string, error) {
+func Compile(src string, libs ...TagLib) (string, error) {
 	src = walkBlocks(src, func(_ string, body string) (string, bool) { return body, true })
 
-	c := &Compiler{}
+	table, err := libTable(libs)
+	if err != nil {
+		return "", err
+	}
+
+	c := &Compiler{libs: table}
 	c.scan(src)
 
 	if c.err != nil {
@@ -85,8 +91,16 @@ func (c *Compiler) scan(src string) {
 
 		// {switch} 必须先知道所有 {case} 才能生成 if-else 链，
 		// 不能像 if/volist 那样流式处理。这里预读整块，跳过扫描位置。
-		if name, _ := parseTag(strings.TrimSpace(body)); strings.EqualFold(name, "switch") {
+		name, _ := parseTag(strings.TrimSpace(body))
+		if strings.EqualFold(name, "switch") {
 			i = c.scanSwitch(src, i, body)
+			continue
+		}
+
+		// 自定义闭合标签同理：处理函数需要整段内部源码，
+		// 流式扫描拿不到，先截块再交给处理函数。
+		if def, ok := c.libTag(name); ok && def.Close {
+			i = c.scanLibTag(src, i, body, name)
 			continue
 		}
 
@@ -106,6 +120,52 @@ func (c *Compiler) scanSwitch(src string, from int, body string) int {
 
 	c.compileSwitch(attrs, inner)
 	return next
+}
+
+// scanLibTag 处理自定义闭合标签：截取整块内部源码交给处理函数，
+// 返回整块之后的位置。与 {switch} 一样走「预读整块」路径，
+// 所以这里不需要压栈——闭合标签已被整块消费。
+func (c *Compiler) scanLibTag(src string, from int, body, name string) int {
+	key := strings.ToLower(name)
+	def := c.libs[key]
+
+	_, attrs := parseTag(strings.TrimSpace(body))
+
+	// 闭合标签写成自闭合形式（{panel /}）：截块前先点破，
+	// 比「缺少对应的 {/panel}」更直接。
+	if def.Close && strings.HasSuffix(strings.TrimSpace(body), "/") {
+		c.fail("{%s} 是闭合标签，需要 {%s}...{/%s} 包住内容", key, key, key)
+		return len(src)
+	}
+
+	if err := validateLibAttrs(key, attrs, def.Attrs); err != nil {
+		c.fail("%v", err)
+		return len(src)
+	}
+
+	inner, next, ok := extractBlock(src, from, key)
+	if !ok {
+		c.fail("{%s} 缺少对应的 {/%s}", key, key)
+		return len(src)
+	}
+
+	out, err := def.Handler(&Runner{c: c}, attrs, inner)
+	if err != nil {
+		c.fail("标签 {%s} 编译失败: %v", key, err)
+		return len(src)
+	}
+
+	c.emit(out)
+	return next
+}
+
+// libTag 按名字查自定义标签定义（大小写不敏感）。
+func (c *Compiler) libTag(name string) (Tag, bool) {
+	if len(c.libs) == 0 {
+		return Tag{}, false
+	}
+	def, ok := c.libs[strings.ToLower(name)]
+	return def, ok
 }
 
 // extractBlock 从 from 开始找匹配的 {/name}，返回块内内容与块后偏移。
@@ -288,7 +348,7 @@ func findCaseEnd(inner string, from int) int {
 //
 // 作用域必须复制而不是共享：{case} 里绑定的循环变量不该泄漏到兄弟分支。
 func (c *Compiler) compileInner(src string) {
-	sub := &Compiler{scopes: append([]map[string]string(nil), c.scopes...)}
+	sub := &Compiler{scopes: append([]map[string]string(nil), c.scopes...), libs: c.libs}
 	sub.scan(src)
 
 	if sub.err != nil {

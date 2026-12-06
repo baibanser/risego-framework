@@ -276,7 +276,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `load/import/css/js` | 同 | — | 🔵 用原生 `<link>` / `<script>` |
 | `php` | 同 | — | 🔵 安全隐患，ADR 明确不做 |
 | `url` | 同 | `{url name="post.read" id="$post.id" tab="info"}`，编译成 `url` 模板函数走注入的 builder（Boot 时绑 `app.URL`） | ✅ |
-| 自定义标签库 | `taglib` | — | ❌ |
+| 自定义标签库 | `taglib` | `thinktpl.TagLib` 接口 + `WithTagLib` / App 选项 `WithTemplateTagLibs`；自闭合与闭合标签，`Runner.VarExpr` 作用域取值、`CompileBody` 带 binds 编译内部源码；属性白名单与重名编译期报错 | ✅ |
 
 ---
 

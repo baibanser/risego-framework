@@ -614,7 +614,8 @@ func (a *App) Boot(opts ...Option) error {
 	a.sessions = sm
 
 	// 8. 模板引擎
-	ve := thinktpl.New(resolveDir(o.basePath, cfg.String("view.dir", "view")))
+	ve := thinktpl.New(resolveDir(o.basePath, cfg.String("view.dir", "view")),
+		thinktpl.WithTagLib(o.taglibs...))
 	ve.SetDev(a.debug) // 调试模式下改模板立即生效
 	a.viewEng = ve
 
@@ -711,6 +712,7 @@ type bootOptions struct {
 	envFile   string
 	logDir    string
 	debug     bool
+	taglibs   []thinktpl.TagLib
 }
 
 // Option 是 Boot 的可选参数。
@@ -739,6 +741,12 @@ func WithLogDir(p string) Option {
 // WithDebug 强制开启/关闭调试模式（覆盖配置）。
 func WithDebug(v bool) Option {
 	return func(o *bootOptions) { o.debug = v }
+}
+
+// WithTemplateTagLibs 注册自定义模板标签库（thinktpl.TagLib 的实现），
+// Boot 后全部模板可用库内标签。标签与内置标签重名会在模板编译时报错。
+func WithTemplateTagLibs(libs ...thinktpl.TagLib) Option {
+	return func(o *bootOptions) { o.taglibs = append(o.taglibs, libs...) }
 }
 
 // ── 默认实例（对应 ThinkPHP 的 app() 容器实例）────────────────────────

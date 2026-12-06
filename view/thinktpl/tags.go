@@ -27,6 +27,13 @@ var knownTags = map[string]bool{
 func (c *Compiler) openTag(body string) {
 	name, attrs := parseTag(strings.TrimSpace(body))
 
+	// 自定义标签库优先于内置表：注册期已保证不与内置标签重名，
+	// 能查到的都是库里的标签。
+	if def, ok := c.libTag(name); ok {
+		c.tagLibTag(name, def, attrs)
+		return
+	}
+
 	if !knownTags[strings.ToLower(name)] {
 		// 不是模板标签（多半是 CSS/JS），原样写回
 		c.emit("{" + body + "}")
@@ -449,6 +456,28 @@ func (c *Compiler) tagToken(attrs map[string]string) {
 	// 解析直接报错）。html/template 会对 value 做属性转义，
 	// 令牌是 hex 串，转义后原样不变。
 	c.emit(`{{if .__token__}}<input type="hidden" name="__token__" value="{{.__token__}}">{{end}}`)
+}
+
+// tagLibTag 编译自定义标签库的自闭合标签（闭合标签走 scanLibTag 整块路径，
+// 到不了这里；闭合标签被写成 {name /} 形式时在这里报错）。
+func (c *Compiler) tagLibTag(name string, def Tag, attrs map[string]string) {
+	if def.Close {
+		c.fail("{%s} 是闭合标签，需要 {%s}...{/%s} 包住内容", name, name, name)
+		return
+	}
+
+	if err := validateLibAttrs(strings.ToLower(name), attrs, def.Attrs); err != nil {
+		c.fail("%v", err)
+		return
+	}
+
+	out, err := def.Handler(&Runner{c: c}, attrs, "")
+	if err != nil {
+		c.fail("标签 {%s} 编译失败: %v", name, err)
+		return
+	}
+
+	c.emit(out)
 }
 
 // parseTag 拆出标签名与属性。

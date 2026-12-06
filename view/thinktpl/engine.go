@@ -17,10 +17,11 @@ import (
 // 模板名用相对路径去掉扩展名，例如 view/index/index.html → "index/index"。
 // {include file="public/header"} 里的 file 也是这个名字。
 type Engine struct {
-	root  string
-	exts  []string
-	funcs template.FuncMap
-	dev   bool
+	root    string
+	exts    []string
+	funcs   template.FuncMap
+	taglibs []TagLib
+	dev     bool
 
 	mu   sync.RWMutex
 	tmpl *template.Template
@@ -28,6 +29,12 @@ type Engine struct {
 
 // Option 是引擎的可选项。
 type Option func(*Engine)
+
+// WithTagLib 注册自定义标签库（见 taglib.go）。
+// 重名冲突在编译时统一报错，不在这里拦截（Option 无法返回错误）。
+func WithTagLib(libs ...TagLib) Option {
+	return func(e *Engine) { e.taglibs = append(e.taglibs, libs...) }
+}
 
 // WithExt 指定模板扩展名（默认 .html 与 .tpl）。
 func WithExt(exts ...string) Option {
@@ -93,7 +100,7 @@ func (e *Engine) Reload() error {
 			return fmt.Errorf("thinktpl: 展开 %s 失败: %w", rel, err)
 		}
 
-		compiled, err := Compile(expanded)
+		compiled, err := Compile(expanded, e.taglibs...)
 		if err != nil {
 			return fmt.Errorf("thinktpl: 编译 %s 失败: %w", rel, err)
 		}

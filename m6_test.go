@@ -10,6 +10,7 @@ import (
 	rise "github.com/baibanser/risego-framework"
 	"github.com/baibanser/risego-framework/paginate"
 	"github.com/baibanser/risego-framework/risetest"
+	"github.com/baibanser/risego-framework/view/thinktpl"
 )
 
 // 控制器返回模板渲染结果，直接输出 HTML。
@@ -79,6 +80,54 @@ func TestViewMissingTemplate(t *testing.T) {
 	w := a.Client().Get("/")
 	if w.Code == 200 {
 		t.Fatalf("缺模板应报错，实际 %d", w.Code)
+	}
+}
+
+// WithTemplateTagLibs：Boot 选项注册的自定义标签库对所有模板生效。
+func TestViewWithTagLibOption(t *testing.T) {
+	dir := t.TempDir()
+	viewDir := filepath.Join(dir, "view")
+	if err := os.MkdirAll(viewDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(viewDir, "x.html"), []byte(`{badge text="$v"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, dir, `
+app:
+  name: demo
+  env: local
+  debug: true
+`)
+
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(dir), rise.WithTemplateTagLibs(testBadgeLib{})); err != nil {
+		t.Fatalf("Boot 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	out, err := app.View().String("x", map[string]any{"v": "接线成功"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `<span class="badge">接线成功</span>`) {
+		t.Fatalf("自定义标签未生效: %s", out)
+	}
+}
+
+// testBadgeLib 最小标签库：一个自闭合标签。
+type testBadgeLib struct{}
+
+func (testBadgeLib) Name() string { return "test" }
+
+func (testBadgeLib) Tags() map[string]thinktpl.Tag {
+	return map[string]thinktpl.Tag{
+		"badge": {
+			Attrs: []string{"text"},
+			Handler: func(r *thinktpl.Runner, attrs map[string]string, _ string) (string, error) {
+				return `<span class="badge">{{` + r.VarExpr(attrs["text"]) + `}}</span>`, nil
+			},
+		},
 	}
 }
 

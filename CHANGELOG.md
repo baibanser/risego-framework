@@ -54,6 +54,15 @@
   稳定（Django 式），刻意不同于 TP 5.1 的每次重建——后者会让多标签页
   互相踢令牌；身份变化点（登录、改密码）显式调 `csrf.Refresh` 轮换。
   原语（crypto/rand 生成 + 常量时间比较）在 `internal/token` 共用
+- **自定义标签库** `thinktpl.TagLib`（TP 标签库扩展机制）：实现
+  `Name/Tags` 接口并经 `thinktpl.WithTagLib` 或 App 启动选项
+  `WithTemplateTagLibs` 注册，项目即可用自定义标签封装常用 HTML 结构。
+  自闭合标签（`{badge text="$status" /}`）处理函数经 `Runner.VarExpr`
+  按当前作用域编译变量表达式；闭合标签（`{panel title="x"}...{/panel}`）
+  经 `Runner.CompileBody` 编译内部源码，`binds` 参数可声明循环变量
+  （如 `{"u": "$u"}`，内部 `{$u.name}` 按循环变量解析）。属性白名单
+  超出即编译报错；与内置标签重名、跨库重名、缺 Handler 在编译入口
+  一次性报出；输出仍走 html/template 转义，不绕过安全模型
 
 ### 修复
 
@@ -259,7 +268,6 @@
 - `{assign}`：数据应在控制器准备。模板里赋值会让数据流难以追踪
 - `{url}`：用命名路由 `app.URL("post.show", ...)`。模板里拼 URL 会让
   路由变更导致大量页面悄然失效
-- 自定义标签库（`taglib`）：Go 里应该写模板函数，而不是 PHP 式标签库机制
 - `{php}`：安全隐患，ADR 明确不做
 
 其余：
