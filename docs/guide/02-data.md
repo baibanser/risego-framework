@@ -139,7 +139,43 @@ for _, o := range orders {
 items, err := o.Items().Get()    // 预载过就直接读缓存，零 SQL
 ```
 
-## 2.6 输出：ToMap 而不是直接给模型
+## 2.6 关联统计：只想要数字时别预载
+
+后台列表页常要「这个用户有几单、共多少钱」。用 `With` 预载全部订单再在内存里算，
+等于把几千行数据搬进内存只为求一个和。
+
+```go
+list, _ := orm.Of[User](conn).
+	WithCount("orders").              // 几单
+	WithSum("orders", "amount").      // 总额
+	WithMax("orders", "amount").      // 最大单笔
+	Paginate(1, 15)
+
+for _, u := range list.Items {
+	u.RelationCount("orders")          // int64
+	u.RelationSum("orders", "amount")  // float64
+}
+```
+
+`ToMap()` 会自动带上，键名与 ThinkPHP 一致：
+
+```go
+u.ToMap()["orders_count"]        // 条数
+u.ToMap()["orders_sum_amount"]   // 合计
+```
+
+| 方式 | 15 个用户 × 几十单 | 查询次数 |
+|---|---|---|
+| `With("orders")` + 内存汇总 | 把全部订单读进内存 | 2（但传输量大） |
+| `WithCount` / `WithSum` | 只回传聚合值 | 2（传输量极小） |
+
+四种关联都支持，只是 SQL 形态不同——`BelongsToMany` 与 `HasManyThrough`
+会 join 中间表，这一点框架替你处理了。
+
+**金额用 float64 的提醒**：`RelationSum` 返回 `float64`，适合展示与排序，
+**不适合记账**。需要分毫不差的对账，请在自己的表里存整数分，或用 `decimal` 类型。
+
+## 2.7 输出：ToMap 而不是直接给模型
 
 模板和 JSON 都建议传 `ToMap()` 的结果：
 
@@ -162,7 +198,7 @@ p.Visible("id", "name").ToMap()
 p.Append("extra_field").ToMap()      // 把获取器产生的虚拟字段加进来
 ```
 
-## 2.7 分页
+## 2.8 分页
 
 ```go
 page, err := orm.Of[Product](conn).Where("name", "like", "%"+kw+"%").
@@ -183,7 +219,7 @@ return ctx.View("product/index", map[string]any{
 - 第 1 页的链接是 `/product` 而不是 `?page=1`，同一个内容不会有第二个 URL
 - 当前页渲染成 `<span>` 而不是 `<a>`，避免用户点到自己
 
-## 2.8 `Find` 未命中返回 `(nil, nil)`
+## 2.9 `Find` 未命中返回 `(nil, nil)`
 
 ```go
 p, err := orm.Of[Product](conn).Where("id", 999).Find()
