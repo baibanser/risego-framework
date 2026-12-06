@@ -3,7 +3,6 @@ package rise
 import (
 	"fmt"
 	"net/http"
-	"path"
 	"strings"
 
 	"github.com/baibanser/risego-framework/config"
@@ -408,13 +407,4 @@ func toStringSlice(v any) []string {
 		return strings.Split(x, ",")
 	}
 	return nil
-}
-
-// cleanJoin 拼接路径并清理多余的斜杠。
-func cleanJoin(parts ...string) string {
-	joined := path.Join(parts...)
-	if !strings.HasPrefix(joined, "/") {
-		joined = "/" + joined
-	}
-	return joined
 }
