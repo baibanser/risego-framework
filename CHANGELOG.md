@@ -3,6 +3,31 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 新增
+
+- **`rise.Download()` 文件下载响应**（TP `download()`）：RFC 6266/5987 编码，
+  中文文件名现代浏览器正确保存；文件缺失返回 404
+- **验证器补三条规则**：`method:GET,POST`（HTTP 方法白名单）、`activeUrl`
+  （域名可解析出 IP，先语法预校验再查 DNS）、`allowIp`/`denyIp`
+  （CIDR 网段 + 单 IP；非法 IP 两边都不过）
+- **ORM 全局查询范围**（TP `$globalScope`）：模型声明 `GlobalScopes() []string`
+  复用 `ScopeXxx` 方法，所有查询自动应用（多租户过滤、状态过滤的典型场景）；
+  `WithoutGlobalScopes()` 单次跳过。范围拼错名在执行时报错；Paginate 内部
+  不会重复应用
+- **请求缓存中间件** `http/reqcache`（TP `request_cache`）：
+  `app.Use(reqcache.Middleware(app.Cache(), ttl))`，GET/HEAD 的 200 响应在
+  TTL 内直接回放（缓存键含查询参数）；`X-Rise-Cache` 头标记 HIT；
+  超过 1MB 或非 200 放弃缓存；错误页永不缓存；与 trace 面板共存时
+  缓存存的是面板追加之前的干净内容
+
+### 修复
+
+- `WithResponseFlusher` 多中间件并存时互相覆盖（此前 trace 是唯一使用者
+  未暴露）：改为 FIFO 列表，内层中间件先收尾回放缓冲，外层（trace 面板）
+  拿到完整内容后追加注入
+
 ## [0.2.1] - 2026-12-06
 
 ### 修复

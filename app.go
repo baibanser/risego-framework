@@ -460,9 +460,23 @@ type ResponseFlusher interface {
 type responseFlusherKey struct{}
 
 // WithResponseFlusher 把收尾器挂到请求上。
+//
+// 多个中间件都需要收尾（trace 面板、请求缓存）时不能互相覆盖——
+// 这里把收尾器串成列表，先注册的先执行（FIFO）：内层中间件先返回、
+// 先注册，也必须先收尾——它回放自己的缓冲给外层 writer，
+// 外层（trace）最后收尾时才能拿到完整内容再追加面板。
 func WithResponseFlusher(c *Context, f ResponseFlusher) {
+	var list []ResponseFlusher
+	if v := c.Request.Context().Value(responseFlusherKey{}); v != nil {
+		if prev, ok := v.([]ResponseFlusher); ok {
+			list = prev
+		} else if prev, ok := v.(ResponseFlusher); ok {
+			list = []ResponseFlusher{prev}
+		}
+	}
+	list = append(list, f)
 	c.Request = c.Request.WithContext(
-		context.WithValue(c.Request.Context(), responseFlusherKey{}, f))
+		context.WithValue(c.Request.Context(), responseFlusherKey{}, list))
 }
 
 // runResponseFlusher 执行已注册的收尾器。
@@ -471,8 +485,10 @@ func runResponseFlusher(c *Context, err error) {
 		return
 	}
 	if v := c.Request.Context().Value(responseFlusherKey{}); v != nil {
-		if f, ok := v.(ResponseFlusher); ok {
-			f.FlushResponse(err)
+		if fs, ok := v.([]ResponseFlusher); ok {
+			for _, f := range fs {
+				f.FlushResponse(err)
+			}
 		}
 	}
 }

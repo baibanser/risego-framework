@@ -43,6 +43,9 @@ type meta struct {
 
 	// 关联：关联名（小写）→ 方法序号
 	Relations map[string]int
+
+	// 全局查询范围名（对应 TP 的 protected $globalScope）
+	GlobalScopes []string
 }
 
 var preloaderType = reflect.TypeOf((*preloader)(nil)).Elem()
@@ -79,6 +82,16 @@ type TableNamer interface {
 	TableName() string
 }
 
+// GlobalScoper 允许模型声明全局查询范围（对应 ThinkPHP 的 protected $globalScope）。
+//
+//	func (u *User) GlobalScopes() []string { return []string{"active"} }
+//
+// 名字对应的范围方法与 ScopeXxx 相同（见 scope.go），所有查询自动应用；
+// 单次查询想跳过时用 WithoutGlobalScopes()。
+type GlobalScoper interface {
+	GlobalScopes() []string
+}
+
 func buildMeta(t reflect.Type) *meta {
 	m := &meta{
 		Table:         snake(t.Name()),
@@ -100,6 +113,11 @@ func buildMeta(t reflect.Type) *meta {
 		if name := tn.TableName(); name != "" {
 			m.Table = name
 		}
+	}
+
+	// 全局范围名同样启动期取一次。
+	if gs, ok := reflect.New(t).Interface().(GlobalScoper); ok {
+		m.GlobalScopes = gs.GlobalScopes()
 	}
 
 	for i := range t.NumField() {

@@ -192,6 +192,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 嵌套预载 | `with('a.b.c')` | `.With("a.b.c")` | ✅ |
 | `WithCount` | 同名 | `.WithCount()` | ✅ |
 | 查询范围 `scope` | `scopeXxx` | `.Scope("a,b")` / `.ScopeArgs("a", 7)` | ✅ （立即执行；拼错名在 Select/Count/Find/Paginate 上都会报错） |
+| 全局查询范围 `globalScope` | `$globalScope` 属性 | 模型声明 `GlobalScopes() []string`，所有查询自动应用；`WithoutGlobalScopes()` 单次跳过 | ✅ |
 | 搜索器 `search` | `searchXxxAttr` | `SearchXxx(q, value, all)` | ✅ （与 TP 一致：无对应搜索器的键静默跳过） |
 | `Collection` | 同名 | `Collection[T]`：Filter/Reject/Each/Chunk/Sort/First/Last + 包级 Map/Pluck/Sum/GroupBy/PluckMap | ✅ |
 | `Paginate` | 同名 | `.Paginate(cur, size)` | ✅ |
@@ -241,7 +242,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `fetch/assign` | 同名 | `c.View(name, data)`（无 assign，直接传） | ⚠️ |
 | `validate()` | 同名 | `c.Validate(rules, scene)` | ✅ |
 | 表单令牌 `token/checkToken` | 同名 | — | ❌ |
-| 请求缓存 `cache(ttl)` | 同名 | — | ❌ |
+| 请求缓存 `cache(ttl)` | 同名 | `reqcache.Middleware(store, ttl)`：GET/HEAD 响应缓存，`X-Rise-Cache: HIT` 标记 | ✅ |
 | JSON/Text/HTML/Download | 同名 | `rise.JSON/Text/HTML/Download` | ✅ |
 
 ---
@@ -347,12 +348,12 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 域 | 覆盖率 | 关键缺口 |
 |---|---|---|
 | 查询构造器 | ~95% | `WhereXor`、`replace` 插入 |
-| ORM 模型 | ~98% | 事件钩子细节、`globalScope` |
+| ORM 模型 | ~99% | 事件钩子细节 |
 | 路由 | ~97% | 路由绑定 `bind`、路由别名 |
-| 请求/响应 | ~90% | `token`、请求缓存 |
+| 请求/响应 | ~92% | `token` |
 | 模板 | ~93% | `assign`（数据应在控制器准备）、`url`（用命名路由）、自定义标签库 |
 | 验证器 | ~96% | `token` |
 | 横切 | ~99% | cache `Tag`、pprof |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（v0.2.1 后批次：Download 响应、验证器 method/activeUrl/allowIp/denyIp；并修正 Remember/慢SQL/Trace/模板编译缓存四处过时状态）
+> 本表最后更新：2026-12-06（v0.2.1 后第二批次：ORM 全局查询范围、请求缓存中间件）

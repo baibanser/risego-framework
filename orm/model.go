@@ -31,6 +31,10 @@ type Model[T any] struct {
 	withAggs  []aggregate
 
 	scopeErr error // 范围方法缺失等错误，由执行方法抛出
+
+	// 全局查询范围状态（见 globalscope.go）
+	skipGlobal bool // 本次查询跳过全局范围
+	globalDone bool // 全局范围已应用（防 Paginate 内部重复应用）
 }
 
 // Of 创建绑定到某个模型的查询入口。
@@ -323,14 +327,20 @@ func (m *Model[T]) WithCount(names ...string) *Model[T] {
 }
 
 // ToSQL 返回当前查询生成的 SQL（对应 fetchSql）。
-func (m *Model[T]) ToSQL() (string, []any) { return m.q.ToSQL() }
+func (m *Model[T]) ToSQL() (string, []any) {
+	if mq, err := m.prepareQuery(); err == nil {
+		return mq.q.ToSQL()
+	}
+	return m.q.ToSQL()
+}
 
 // Count 返回满足条件的行数。
 func (m *Model[T]) Count() (int64, error) {
-	if err := m.checkScopeErr(); err != nil {
+	mq, err := m.prepareQuery()
+	if err != nil {
 		return 0, err
 	}
-	return m.q.Count()
+	return mq.q.Count()
 }
 
 // Paginate 分页查询（对应 ThinkPHP 的 paginate）。
@@ -339,7 +349,8 @@ func (m *Model[T]) Count() (int64, error) {
 //	page.WithContext(c.URL.Path, c.URL.Query())
 //	return page.ToMap()   // 或 page.HTML()
 func (m *Model[T]) Paginate(current, size int) (*paginate.Page[*T], error) {
-	if err := m.checkScopeErr(); err != nil {
+	mq, err := m.prepareQuery()
+	if err != nil {
 		return nil, err
 	}
 	if current <= 0 {
@@ -349,12 +360,12 @@ func (m *Model[T]) Paginate(current, size int) (*paginate.Page[*T], error) {
 		size = 15
 	}
 
-	total, err := m.Count()
+	total, err := mq.Count()
 	if err != nil {
 		return nil, err
 	}
 
-	items, err := m.Limit(size, (current-1)*size).Select()
+	items, err := mq.Limit(size, (current-1)*size).Select()
 	if err != nil {
 		return nil, err
 	}
@@ -389,10 +400,11 @@ func (m *Model[T]) Create(ptr *T) error {
 // 若按值返回，拷贝后的 Base.owner 会指向旧副本，Save() 就会改错对象。
 // 这是 M0 的一个实质发现，见 docs/m0-review.md。
 func (m *Model[T]) Find() (*T, error) {
-	if err := m.checkScopeErr(); err != nil {
+	mq, err := m.prepareQuery()
+	if err != nil {
 		return nil, err
 	}
-	row, err := m.q.Limit(1).Find()
+	row, err := mq.q.Limit(1).Find()
 	if err != nil {
 		return nil, err
 	}
@@ -400,11 +412,11 @@ func (m *Model[T]) Find() (*T, error) {
 		return nil, nil
 	}
 
-	v, err := m.decode(row)
+	v, err := mq.decode(row)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.applyWith([]*T{v}); err != nil {
+	if err := mq.applyWith([]*T{v}); err != nil {
 		return nil, err
 	}
 	return v, nil
@@ -414,24 +426,25 @@ func (m *Model[T]) Find() (*T, error) {
 func (m *Model[T]) Select() ([]*T, error) {
 	// 范围方法名拼错时，链式调用没法就地返回错误，
 	// 因此在这里（真正执行 SQL 的地方）统一检查一次。
-	if err := m.checkScopeErr(); err != nil {
+	mq, err := m.prepareQuery()
+	if err != nil {
 		return nil, err
 	}
 
-	rows, err := m.q.Select()
+	rows, err := mq.q.Select()
 	if err != nil {
 		return nil, err
 	}
 	out := make([]*T, 0, len(rows))
 	for _, row := range rows {
-		v, err := m.decode(row)
+		v, err := mq.decode(row)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, v)
 	}
 
-	if err := m.applyWith(out); err != nil {
+	if err := mq.applyWith(out); err != nil {
 		return nil, err
 	}
 	return out, nil
