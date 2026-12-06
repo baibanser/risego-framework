@@ -73,8 +73,12 @@ jobs:
         run: go build ./...
 
       - name: Test (race)
-        # 与下一步一致地限制并行包数，避免多个包同时做 PG DDL 撞车
-        run: go test -race ./... -p 2
+        # 与下一步一致地限制并行包数，避免多个包同时做 PG DDL 撞车。
+        # -v + tee：race 失败时（往往是时序相关的偶发问题，本地难以复现）
+        # 必须留得下日志，否则「输出失败详情」步骤无从分析。
+        run: |
+          set -o pipefail
+          go test -race ./... -v -p 2 2>&1 | tee /tmp/test.log
 
       - name: Test (no race, 显式确认集成测试没被跳过)
         run: |
