@@ -84,6 +84,17 @@ jobs:
             echo "::warning::有集成测试被跳过，检查 PG / Redis 是否就绪"
           fi
 
+      # 失败时把完整测试日志存成 artifact。
+      # 起因是某次 CI 只显示「Process completed with exit code 1」，
+      # 网页上的日志是 JS 拉取的，用工具抓不到，导致无法定位是哪个测试挂了。
+      - name: 上传测试日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log
+          path: /tmp/test.log
+          retention-days: 3
+
       - name: Bench（只确保基准代码能跑）
         # -benchtime=1x：日志里不留 ns/op 数字。样本太少时数字会偏高数倍，
         # 留在 CI 日志里容易被当成性能回归。真实数据看 docs/benchmarks.md。

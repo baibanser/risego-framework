@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,9 +88,43 @@ func Open(t *testing.T) *pgx.Conn {
 }
 
 // ensureDatabase 连接 postgres 库并确保测试库存在。
+//
+// 结果按库名缓存：每次 Open 都去连一次管理库是浪费，而且 CI 上
+// 「多个包的测试并行跑」时并发 CREATE DATABASE 容易互相干扰
+// （其中一个会拿到 42P04 或 55006 之类的错误）。
+// 缓存后同一个包里只有第一次真正去建库。
+var (
+	ensuredMu sync.Mutex
+	ensured   = map[string]error{}
+)
+
 func ensureDatabase(t *testing.T) error {
 	t.Helper()
 
+	name := dbname()
+
+	ensuredMu.Lock()
+	if err, ok := ensured[name]; ok {
+		ensuredMu.Unlock()
+		return err
+	}
+	ensuredMu.Unlock()
+
+	err := createDatabaseIfMissing(name)
+
+	ensuredMu.Lock()
+	// 只缓存成功结果：失败可能是暂时的（PG 还没 ready），
+	// 缓存失败会让后续所有测试都跳过。
+	if err == nil {
+		ensured[name] = nil
+	}
+	ensuredMu.Unlock()
+
+	return err
+}
+
+// createDatabaseIfMissing 真正去建库。
+func createDatabaseIfMissing(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -101,7 +136,7 @@ func ensureDatabase(t *testing.T) error {
 
 	var exists bool
 	err = admin.QueryRow(ctx,
-		"SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", dbname()).Scan(&exists)
+		"SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", name).Scan(&exists)
 	if err != nil {
 		return fmt.Errorf("查询数据库是否存在失败: %w", err)
 	}
@@ -109,10 +144,14 @@ func ensureDatabase(t *testing.T) error {
 		return nil
 	}
 
-	if _, err := admin.Exec(ctx, `CREATE DATABASE "`+dbname()+`"`); err != nil {
+	if _, err := admin.Exec(ctx, `CREATE DATABASE "`+name+`"`); err != nil {
 		var pgErr interface{ SQLState() string }
-		if errors.As(err, &pgErr) && pgErr.SQLState() == "42P04" { // 已存在
-			return nil
+		if errors.As(err, &pgErr) {
+			// 42P04 已存在；55006 有人正在建（并发 CREATE DATABASE）
+			switch pgErr.SQLState() {
+			case "42P04", "55006":
+				return nil
+			}
 		}
 		return fmt.Errorf("创建数据库失败: %w", err)
 	}
