@@ -27,18 +27,51 @@ func (Grammar) QuoteIdent(name string) string {
 	if name == "" || name == "*" {
 		return name
 	}
+	// 别名要先判断：`COUNT(*) as cnt` 同时命中 "(" 与 " as "，
+	// 若先走 "(" 分支会漏掉别名的引用。
+	if i := strings.Index(strings.ToLower(name), " as "); i > 0 {
+		expr := strings.TrimSpace(name[:i])
+		return Grammar{}.QuoteIdent(expr) + " AS " + quoteAlias(strings.TrimSpace(name[i+4:]))
+	}
 	// 字段表达式（JSON 路径、函数）原样透传
 	if strings.Contains(name, "->") || strings.Contains(name, "(") {
 		return name
 	}
-	if i := strings.Index(strings.ToLower(name), " as "); i > 0 {
-		return Grammar{}.QuoteIdent(name[:i]) + " AS " + Grammar{}.QuoteIdent(name[i+4:])
+	// 纯数字是字面量（如子查询里的 SELECT 1）
+	if isNumericLiteral(name) {
+		return name
 	}
 	if strings.Contains(name, ".") {
 		parts := strings.SplitN(name, ".", 2)
 		return Grammar{}.QuoteIdent(parts[0]) + "." + Grammar{}.QuoteIdent(parts[1])
 	}
 	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}
+
+// quoteAlias 用反引号引用别名；已带反引号的视为已处理。
+func quoteAlias(s string) string {
+	if strings.HasPrefix(s, "`") && strings.HasSuffix(s, "`") && len(s) > 1 {
+		return s
+	}
+	return "`" + strings.ReplaceAll(s, "`", "``") + "`"
+}
+
+// isNumericLiteral 判断是否为纯数字（可带小数/负号）。
+func isNumericLiteral(s string) bool {
+	if s == "" {
+		return false
+	}
+	seenDigit := false
+	for i, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			seenDigit = true
+		case r == '.' || (r == '-' && i == 0):
+		default:
+			return false
+		}
+	}
+	return seenDigit
 }
 
 // Placeholder MySQL 用问号占位，序号无意义。

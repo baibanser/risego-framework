@@ -1,0 +1,356 @@
+# 能力覆盖矩阵（对照 ThinkPHP 5.1）
+
+> 用途：**防止「按能力清单开发、而非按需求矩阵验收」的偏差**（见 `audit-v1.md` §五 根因分析）。
+>
+> 规则：PR 里新增/变更框架能力时，必须同步更新本表。CI 不强制（矩阵是文档不是代码），
+> 但代码评审时以此为检查清单。
+>
+> 状态图例：`✅` 已实现并测试 · `⚠️` 部分实现 · `❌` 未实现 · `🔵` 有意降级（L2/L3，需理由）· `—` 不适用
+
+---
+
+## 图例：L0–L3 保留度（来自规划 §4）
+
+| 级别 | 含义 |
+|---|---|
+| L0 | 完全保留：语义、形态、命名 1:1 |
+| L1 | 形变保留：心智一致，载体改 |
+| L2 | 弱化：能力降级，有替代方案 |
+| L3 | 放弃：Go 无对应物或成本过高 |
+
+---
+
+## 一、数据库查询构造器（`db.Query`）
+
+TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP 方法 → RiseGo 状态」。
+
+### 1.1 基础子句
+
+| TP | RiseGo | 级别 | 状态 |
+|---|---|---|---|
+| `name($name)` | `db.Name(conn, "user")` | L0 | ✅ |
+| `table($table)` | `db.Table(conn, "user")` / `.Table()` | L0 | ✅ |
+| `alias($alias)` | `.Alias("u")` | L0 | ✅ |
+| `field($field)` | `.Field("id", "name")` | L0 | ✅ |
+| `fieldRaw` | `.Field("COUNT(*) as cnt")` | L1 | ✅ |
+| `order($order)` | `.Order("id desc")` | L0 | ✅ |
+| `orderRaw` | 用 `.Order("RANDOM()")` 或 Raw | L2 | ⚠️ |
+| `orderRand` | `.Order("random")` | L1 | ✅ |
+| `limit` / `limit($o,$l)` | `.Limit(10)` / `.Limit(10, 20)` | L0 | ✅ |
+| `page($p, $rows)` | `.Page(2, 15)` | L0 | ✅ |
+| `group($group)` | `.Group("role_id")` | L0 | ✅ |
+| `having($having)` | `.Having("COUNT(*)", ">", 3)` / `.HavingRaw()` | L0 | ✅ |
+| `distinct($distinct)` | `.Distinct()` | L0 | ✅ |
+| `lock($lock)` | `.Lock()` → `FOR UPDATE` | L0 | ✅ |
+| `union` / `unionAll` | `.Union(q)` / `.UnionAll(q)` | L0 | ✅ |
+| `comment($comment)` | — | L3 | ❌ （SQL 注释对调试有用，Go 有日志替代） |
+| `force($index)` | — | L3 | ❌ （PG 无 index hint） |
+| `strict($strict)` | — | L3 | ❌ （字段严格检查靠编译期结构体） |
+| `cache($cache)` | 用 `cache` 包包装 | L2 | 🔵 |
+| `fetchSql(true)` | `.ToSQL()` — 返回 `(sql, args)` | L1 | ✅ |
+| `buildSql` | `.ToSQL()` | L1 | ✅ |
+| `getLastSql()` | 日志 / `db.Listen` | L2 | ⚠️ |
+| `exp` | `.WhereRaw` | L1 | ✅ |
+
+### 1.2 连接（JOIN）
+
+| TP | RiseGo | 级别 | 状态 |
+|---|---|---|---|
+| `join($join)` | `.Join(table, on)` | L0 | ✅ |
+| `leftJoin` | `.LeftJoin(table, on)` | L0 | ✅ |
+| `rightJoin` | `.RightJoin(table, on)` | L0 | ✅ |
+| `fullJoin` | `.FullJoin(table, on)`（PG） | L0 | ✅ |
+| `join` 数组形式（多表一次传） | 链式多次调用 | L1 | ✅ |
+| `join` 带 `USING` | 用 `on` 表达 | L2 | 🔵 |
+
+### 1.3 条件（where 全家桶）
+
+| TP | RiseGo | 级别 | 状态 |
+|---|---|---|---|
+| `where(field, op, val)` | `.Where("age", ">", 18)` | L0 | ✅ |
+| `where(field, val)` | `.Where("id", 1)` | L0 | ✅ |
+| `where(array)` | `.Where(map[string]any{...})` | L0 | ✅ |
+| `where(closure)` | `.WhereGroup(func(g *db.Cond){...})` | L1 | ✅ |
+| `whereOr` | `.WhereOr(...)` | L0 | ✅ |
+| `whereXor` | — | L2 | ❌ （XOR 极少用，可用 WhereGroup 组合） |
+| `whereIn` / `whereNotIn` | `.WhereIn()` / `.WhereNotIn()` | L0 | ✅ |
+| `whereNull` / `whereNotNull` | `.WhereNull()` / `.WhereNotNull()` | L0 | ✅ |
+| `whereLike` / `whereNotLike` | `.WhereLike()` / `.WhereNotLike()` | L0 | ✅ |
+| `whereILike`（PG 大小写不敏感） | `.WhereILike()` | L0 | ✅ |
+| `whereBetween` / `whereNotBetween` | `.WhereBetween()` / `.WhereNotBetween()` | L0 | ✅ |
+| `whereColumn` | `.WhereColumn("a", "=", "b")` | L0 | ✅ |
+| `whereRaw` | `.WhereRaw("a = $1", 1)` | L0 | ✅ |
+| `whereOrRaw` | 用 `WhereGroup` 包一层 | L1 | ⚠️ |
+| `whereExists` / `whereNotExists` | `.WhereExists(fn)` / `.WhereNotExists(fn)` / `.Where("id", subQuery)` | L0 | ✅ |
+| `whereExp` | `.WhereRaw` | L1 | ✅ |
+| `whereTime(field, 'today')` | `.WhereTime("t", "today")` | L0 | ✅ |
+| `whereBetweenTime` | — | L2 | ❌ （用 `WhereBetween` 传时间值） |
+| `when($cond, fn)` | `.When(cond, func(q) *db.Query {...})` | L1 | ✅ |
+
+### 1.4 读取
+
+| TP | RiseGo | 级别 | 状态 |
+|---|---|---|---|
+| `find()` | `.Find()` → `map[string]any` | L0 | ✅ |
+| `findOrFail` | 判定 nil 后返错 | L1 | ⚠️ |
+| `findOrEmpty` | `.Find()` 返回 nil | L0 | ✅ |
+| `select()` | `.Select()` → `[]map[string]any` | L0 | ✅ |
+| `selectOrFail` | — | L2 | ⚠️ |
+| `value($field)` | `.Value("name")` | L0 | ✅ |
+| `column($field, $key)` | `.Column("name", "id")` | L0 | ✅ |
+| `chunk($n, fn)` | `.Chunk(100, fn)` | L0 | ✅ |
+| `cursor()` | — | L2 | ❌ （用 `Rows()` 自己遍历） |
+| `aggregate` | 见聚合组 | L0 | ✅ |
+
+### 1.5 聚合
+
+| TP | RiseGo | 级别 | 状态 |
+|---|---|---|---|
+| `count()` | `.Count()` | L0 | ✅ |
+| `sum($f)` | `.Sum("amount")` | L0 | ✅ |
+| `min($f)` | `.Min("age")` | L0 | ✅ |
+| `max($f)` | `.Max("age")` | L0 | ✅ |
+| `avg($f)` | `.Avg("score")` | L0 | ✅ |
+
+### 1.6 写入
+
+| TP | RiseGo | 级别 | 状态 |
+|---|---|---|---|
+| `insert($data)` | `.Insert(data)` | L0 | ✅ |
+| `insertGetId` | `.InsertGetID(data, "id")` → `RETURNING` | L0 | ✅ |
+| `insertAll($dataList)` | `.InsertAll([]map[string]any{...})` | L0 | ✅ |
+| `update($data)` | `.Update(data)` | L0 | ✅ |
+| `delete()` | `.Delete()` | L0 | ✅ |
+| `setField($f, $v)` | `.Update(map...)` | L1 | ✅ |
+| `setInc($f, $n)` | `.SetInc("stock", 1)` | L0 | ✅ |
+| `setDec($f, $n)` | `.SetDec("stock", 1)` | L0 | ✅ |
+
+### 1.7 事务与原生
+
+| TP | RiseGo | 级别 | 状态 |
+|---|---|---|---|
+| `transaction(fn)` | `db.Transaction(ctx, fn)` | L0 | ✅ |
+| `startTrans/commit/rollback` | `db.Transaction` + `Tx` | L1 | ✅ |
+| 嵌套事务（savepoint） | `Tx.Transaction` 自动 savepoint | L0 | ✅ |
+| `query($sql)` | `conn.Query(ctx, sql, args...)` | L1 | ✅ |
+| `execute($sql)` | `conn.Exec(ctx, sql, args...)` | L1 | ✅ |
+| `raw($sql)` | 直接用 `Conn` | L2 | 🔵 |
+
+### 1.8 模型关联查询
+
+| TP | RiseGo | 级别 | 状态 |
+|---|---|---|---|
+| `with($relation)` | `.With("posts")` / `.With("posts.comments")` | L0 | ✅ |
+| `withCount` | `.WithCount("posts")` | L0 | ✅ |
+| `withSum` / `withMax` / `withMin` / `withAvg` | — | L0 | ❌ |
+| `withJoin` | 用 `.Join()` + `With()` | L2 | ⚠️ |
+| `withSearch` | — | L1 | ❌ （见 scope） |
+| `withAttr` | `.Hidden/Visible/Append` 部分覆盖 | L2 | ⚠️ |
+| `relation($name)` | 见模型关联 | L0 | ✅ |
+
+### 1.9 JSON / 特殊类型
+
+| TP | RiseGo | 级别 | 状态 |
+|---|---|---|---|
+| `field('data->name')` | `.Field("data->>name")` 原样透传 | L0 | ✅ |
+| `json($field, $op, $val)` | `.WhereRaw("data @> $1", json)` | L2 | ⚠️ |
+| `jsonFieldType` | — | L3 | ❌ |
+| PG `OnConflict`（upsert） | — | L0 | ❌ |
+| PG 数组 `@>` / `&&` | `.WhereRaw` | L2 | ⚠️ |
+
+---
+
+## 二、ORM 模型（`orm.Model[T]`）
+
+| 能力 | TP | RiseGo | 状态 |
+|---|---|---|---|
+| 定义 | 类 + `$table/$pk` | 结构体 + `db` tag + `TableName()` | ✅ |
+| `Get` | `User::get(1)` | `.Where("id",1).Find()` | ✅ |
+| `All` / `Select` | `User::all()` | `.Select()` | ✅ |
+| `Create` | `User::create([...])` | `.Create(&u)` / `u.Save()` | ✅ |
+| `Save` | `$u->save()` | `u.Save()`（脏检查） | ✅ |
+| `Delete` | `$u->delete()` | `u.Delete()` | ✅ |
+| 自动时间戳 | `$autoWriteTimestamp` | 嵌入 `orm.Timestamps` | ✅ |
+| 软删除 | `SoftDelete` | 嵌入 `orm.SoftDeletes` | ✅ |
+| `withTrashed` / `onlyTrashed` | 同名 | `.WithTrashed()` / `.OnlyTrashed()` | ✅ |
+| `restore` | `$u->restore()` | `u.Restore()` | ✅ |
+| 获取器 | `getXxxAttr` | `GetXxxAttr()` + `Attr()` | ✅ |
+| 修改器 | `setXxxAttr` | `SetXxxAttr()` + `SetAttr()` | ✅ |
+| 虚拟字段 | `append` | `Append()` + 自动进 `ToMap()` | ✅ |
+| `hidden/visible` | 同名 | `.Hidden()` / `.Visible()` | ✅ |
+| `toArray` | 同名 | `ToMap()` | ✅ |
+| 类型转换 | `$type` | `cast:"json,array,datetime,bool"` | ✅ |
+| 模型事件（10 个） | `before_write` 等 | 接口式 10 钩子 | ✅ |
+| `HasOne` | 同名 | `orm.HasOne[T]` | ✅ |
+| `HasMany` | 同名 | `orm.HasMany[T]` | ✅ |
+| `BelongsTo` | 同名 | `orm.BelongsTo[T]` | ✅ |
+| `BelongsToMany` | 同名 | `orm.BelongsToMany[T]` | ✅ |
+| `HasManyThrough` | 同名 | `orm.HasManyThrough[T]` | ✅ |
+| `MorphOne` / `MorphMany` | 同名 | `orm.MorphOne[T]` / `MorphMany[T]` | ✅ |
+| `MorphTo` | 同名 | — | 🔵 ADR-18 明确不做 |
+| 预载 `With` | 同名 | `.With()` 每层一次 IN | ✅ |
+| 嵌套预载 | `with('a.b.c')` | `.With("a.b.c")` | ✅ |
+| `WithCount` | 同名 | `.WithCount()` | ✅ |
+| 查询范围 `scope` | `scopeXxx` | — | ❌ |
+| 搜索器 `search` | `searchXxxAttr` | — | ❌ |
+| `Collection` | 同名 | — | ❌ |
+| `Paginate` | 同名 | `.Paginate(cur, size)` | ✅ |
+
+---
+
+## 三、路由与控制器
+
+| 能力 | TP | RiseGo | 状态 |
+|---|---|---|---|
+| 注册 | `Route::get/post/...` | `app.Get/Post/Put/Delete/Patch/Any` | ✅ |
+| 分组 | `Route::group` | `app.Group(prefix, fn)` | ✅ |
+| 分组中间件 | `->middleware()` | `.Middleware(...)` | ✅ |
+| 资源路由 | `Route::resource` | `.Resource(...)` | ✅ |
+| MISS | `Route::miss` | `app.Miss(...)` | ✅ |
+| 命名 + 反查 | `->name()` / `url()` | `.Name()` / `app.URL()` | ✅ |
+| 变量规则 | `:name` / `[:name]` | 同 | ✅ |
+| 405 / OPTIONS | 自动 | 同 | ✅ |
+| 域名路由 | `Route::domain` | — | ❌ |
+| 路由绑定 `bind` | 同名 | — | ❌ |
+| 注解路由 | `@route` | 代码生成 `route:gen` | 🔵 ADR-17 |
+| 路由缓存 | `route_check_cache` | — | 🔵 P4 平台能力替代 |
+| 多模块自动解析 | `/index/user/read` | — | ❌ |
+| 伪静态后缀 | `url_html_suffix` | — | ❌ |
+| `url_convert` | 驼峰↔下划线 | — | ❌ |
+
+---
+
+## 四、请求 / 响应 / 控制器方法
+
+| 能力 | TP | RiseGo | 状态 |
+|---|---|---|---|
+| 请求上下文 | `$this->request` | `c *rise.Context` | ✅ |
+| `input()` | 同名 | `c.Input()` / `InputInt` / `InputString` | ✅ |
+| 参数合并优先级 | path < get < body < route | query < body < routeVars | ✅ |
+| `param/get/post` | 同名 | `c.Param/Query/Post` | ✅ |
+| `isGet/isPost/isAjax` | 同名 | 同名 | ✅ |
+| `ip()` | 同名 | `c.IP()` | ✅ |
+| `header()` | 同名 | `c.GetHeader()` | ✅ |
+| `file()` | 同名 | `c.File()` | ✅ |
+| 参数绑定 | `request()->bind()` | `c.Bind(&struct)` | ✅ |
+| 响应协商 | return 什么输出什么 | 同（`Negotiate`） | ✅ |
+| `success()` | 同名 | `c.Success(msg, url, wait)` | ✅ |
+| `error()` | 同名 | `c.Error(msg, url, wait)` | ✅ |
+| `result()` | 同名 | `c.Result(data, code, msg)` | ✅ |
+| `redirect()` | 同名 | `c.Redirect(url, code)` | ✅ |
+| `fetch/assign` | 同名 | `c.View(name, data)`（无 assign，直接传） | ⚠️ |
+| `validate()` | 同名 | `c.Validate(rules, scene)` | ✅ |
+| 表单令牌 `token/checkToken` | 同名 | — | ❌ |
+| 请求缓存 `cache(ttl)` | 同名 | — | ❌ |
+| JSON/Text/HTML/Download | 同名 | `rise.JSON/Text/HTML`；Download ❌ | ⚠️ |
+
+---
+
+## 五、模板（`view/thinktpl`）
+
+| 标签 | TP | RiseGo | 状态 |
+|---|---|---|---|
+| 变量输出 | `{$var}` / `{$a.b.0}` | 同 | ✅ |
+| 过滤器链 | `{$v\|default='x'\|raw}` | 同 | ✅ |
+| 函数调用 | `{:func()}` | 同 | ✅ |
+| 三元 / 算术 | `{$a ? b : c}` / `{$a+$b}` | — | ❌ **静默输出空** |
+| 系统变量 | `{$Think.get.id}` | — | ❌ **静默输出空** |
+| `volist` | 含 `offset/length/mod/empty` | 基础支持；4 个属性缺失 | ⚠️ |
+| `foreach` | 同 | 同 | ✅ |
+| `if/elseif/else` | 同 | 同（中缀表达式解析器） | ✅ |
+| `switch/case/default` | 同 | 同 | ✅ |
+| `for` | 同 | 同（`seq`，上限 10000） | ✅ |
+| 比较 `eq/neq/gt/lt/egt/elt` | 同 | 同 | ✅ |
+| `heq/nheq` | 同 | — | ❌ |
+| `in/notin/between/notbetween` | 同 | — | ❌ |
+| `empty/notempty` | 同 | 同 | ✅ |
+| `present/notpresent/defined/notdefined` | 同 | — | ❌ |
+| `include` | 同 | 同 | ✅ |
+| `extend/block` | 同 | 同（编译期展开） | ✅ |
+| `literal` | 同 | 同 | ✅ |
+| 注释 | `{//}` `{/* */}` | 同 | ✅ |
+| `assign` | 同 | — | 🔵 数据应在控制器准备 |
+| `load/import/css/js` | 同 | — | 🔵 用原生 `<link>` / `<script>` |
+| `url` | 同 | — | ❌ |
+| `php` | 同 | — | 🔵 安全隐患，ADR 明确不做 |
+| 自定义标签库 | `taglib` | — | ❌ |
+| 模板编译缓存 | 同 | — | ❌ |
+
+---
+
+## 六、验证器
+
+| 能力 | 状态 |
+|---|---|
+| 规则字符串 `require\|max:25` | ✅ |
+| 场景 `Scene` | ✅ |
+| 自定义消息 `Message` | ✅ |
+| 字段别名 `Label` | ✅ |
+| 自定义规则 `Extend` | ❌ |
+| 批量校验 `CheckAll` | ✅ |
+| 结构体 tag 轨道 | ❌ |
+
+### 规则清单（TP 50+ → RiseGo 36）
+
+| 已实现 | 缺失 |
+|---|---|
+| require, number, integer, float, boolean, email, mobile, array, accepted, date, dateFormat, url, ip, json, string, alpha, alphaNum, alphaDash, in, notIn, between, length, max, min, gt, egt, lt, elt, eq, regex, confirm, yes, false | **unique**（查库）、**chs/chsAlpha/chsAlphaNum/chsDash**（中文）、**activeUrl**、**after/before/expire**（日期）、**file/fileExt/fileSize/fileMime**（上传）、**token**、**different**、**requireIf/requireWith**、**method**、**allowIp/denyIp** |
+
+---
+
+## 七、横切组件
+
+| 组件 | 能力 | 状态 |
+|---|---|---|
+| cache | memory/file/redis、`Get/Set/Delete/Has/Clear/Increment` | ✅ |
+| cache | `Tag` / `Remember` | ❌ |
+| session | memory/file/redis、`Get/Set/Delete/Clear/Destroy` | ✅ |
+| session | `Flash`（闪存消息） | ❌ |
+| cookie | `Get/Set` | ⚠️ |
+| cookie | `Forever/Delete/签名加密` | ❌ |
+| upload | `Ext/Open/Save` | ⚠️ |
+| upload | `Validate(size/ext/mime)` / `HashName` | ❌ |
+| lang | 整个多语言子系统 | ❌ |
+| event | 事件总线（全局 Hook） | ❌ |
+| event | 模型事件（10 钩子） | ✅ |
+| paginate | JSON + HTML、窗口分页条 | ✅ |
+| log | 分级、按日分文件、JSON、`With` | ✅ |
+| log | 慢 SQL 告警 | ❌ |
+| exception | 调试错误页 | ✅ |
+| exception | Trace 面板 / pprof | ❌ |
+
+---
+
+## 八、CLI
+
+| 命令 | 状态 |
+|---|---|
+| `rise new` | ✅ |
+| `rise run` | ✅ |
+| `rise route:list` | ✅ |
+| `rise route:gen` | ✅ |
+| `rise make:controller` | ✅ |
+| `rise make:model` | ✅ |
+| `rise db:inspect` | ✅ |
+| `rise make:validate` | ❌ |
+| `rise make:middleware` | ❌ |
+| `rise make:command` | ❌ |
+| `rise clear` | ❌ |
+| `rise version` | ❌ |
+
+---
+
+## 九、汇总
+
+| 域 | 覆盖率 | 关键缺口 |
+|---|---|---|
+| 查询构造器 | ~90% | `withSum` 系、`OnConflict`、`WhereXor` |
+| ORM 模型 | ~90% | `scope`、`search`、`Collection` |
+| 路由 | ~75% | 多模块解析、伪静态、`url_convert` |
+| 请求/响应 | ~85% | `token`、请求缓存、Download |
+| 模板 | ~75% | 三元/算术/`$Think` 静默错误、5 个标签 |
+| 验证器 | ~70% | `unique`、中文、日期、文件类 |
+| 横切 | ~65% | `lang`、`event`、`Flash`、upload 校验 |
+| CLI | ~70% | 4 个 make 命令、clear、version |
+
+> 本表最后更新：2026-12-06（P0 批次完成后）

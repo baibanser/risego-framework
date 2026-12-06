@@ -120,11 +120,145 @@ func (m *Model[T]) Field(fields ...string) *Model[T] {
 	return &n
 }
 
+// Alias 设置表别名（对应 ThinkPHP 的 alias()）。
+//
+// 需要 JOIN 时用得上：别名让字段限定清晰，也能避免同名列歧义。
+func (m *Model[T]) Alias(alias string) *Model[T] {
+	n := *m
+	n.q = m.q.Alias(alias)
+	return &n
+}
+
+// Join 添加 INNER JOIN。
+func (m *Model[T]) Join(table, on string) *Model[T] {
+	n := *m
+	n.q = m.q.Join(table, on)
+	return &n
+}
+
+// LeftJoin 添加 LEFT JOIN。
+func (m *Model[T]) LeftJoin(table, on string) *Model[T] {
+	n := *m
+	n.q = m.q.LeftJoin(table, on)
+	return &n
+}
+
+// RightJoin 添加 RIGHT JOIN。
+func (m *Model[T]) RightJoin(table, on string) *Model[T] {
+	n := *m
+	n.q = m.q.RightJoin(table, on)
+	return &n
+}
+
+// WhereNotIn 添加 NOT IN 条件。
+func (m *Model[T]) WhereNotIn(field string, values any) *Model[T] {
+	n := *m
+	n.q = m.q.WhereNotIn(field, values)
+	return &n
+}
+
+// WhereNotNull 添加 IS NOT NULL 条件。
+func (m *Model[T]) WhereNotNull(field string) *Model[T] {
+	n := *m
+	n.q = m.q.WhereNotNull(field)
+	return &n
+}
+
+// WhereLike 添加 LIKE 条件。
+func (m *Model[T]) WhereLike(field, pattern string) *Model[T] {
+	n := *m
+	n.q = m.q.WhereLike(field, pattern)
+	return &n
+}
+
+// WhereBetween 添加 BETWEEN 条件。
+func (m *Model[T]) WhereBetween(field string, from, to any) *Model[T] {
+	n := *m
+	n.q = m.q.WhereBetween(field, from, to)
+	return &n
+}
+
+// WhereColumn 添加字段间比较条件。
+func (m *Model[T]) WhereColumn(a, op, b string) *Model[T] {
+	n := *m
+	n.q = m.q.WhereColumn(a, op, b)
+	return &n
+}
+
+// WhereTime 按时间范围过滤（today / yesterday / week / month / year）。
+func (m *Model[T]) WhereTime(field, rule string) *Model[T] {
+	n := *m
+	n.q = m.q.WhereTime(field, rule)
+	return &n
+}
+
+// Group 添加 GROUP BY。
+func (m *Model[T]) Group(fields ...string) *Model[T] {
+	n := *m
+	n.q = m.q.Group(fields...)
+	return &n
+}
+
+// Having 添加 HAVING 条件。
+func (m *Model[T]) Having(field any, args ...any) *Model[T] {
+	n := *m
+	n.q = m.q.Having(field, args...)
+	return &n
+}
+
+// Distinct 开启去重。
+func (m *Model[T]) Distinct(on ...bool) *Model[T] {
+	n := *m
+	n.q = m.q.Distinct(on...)
+	return &n
+}
+
+// Lock 添加行锁（SELECT ... FOR UPDATE）。
+func (m *Model[T]) Lock(on ...bool) *Model[T] {
+	n := *m
+	n.q = m.q.Lock(on...)
+	return &n
+}
+
 // Order 添加排序。
 func (m *Model[T]) Order(order string) *Model[T] {
 	n := *m
 	n.q = m.q.Order(order)
 	return &n
+}
+
+// Page 按页码分页。
+func (m *Model[T]) Page(page, listRows int) *Model[T] {
+	n := *m
+	n.q = m.q.Page(page, listRows)
+	return &n
+}
+
+// Sum 返回字段求和；同时应用当前条件。
+func (m *Model[T]) Sum(field string) (float64, error) { return m.q.Sum(field) }
+
+// Min 返回字段最小值。
+func (m *Model[T]) Min(field string) (any, error) { return m.q.Min(field) }
+
+// Max 返回字段最大值。
+func (m *Model[T]) Max(field string) (any, error) { return m.q.Max(field) }
+
+// Avg 返回字段平均值。
+func (m *Model[T]) Avg(field string) (float64, error) { return m.q.Avg(field) }
+
+// Column 返回单列的值切片；传 key 时返回 map[key]value。
+func (m *Model[T]) Column(field string, key ...string) (any, error) {
+	return m.q.Column(field, key...)
+}
+
+// SetInc 字段原子自增。
+func (m *Model[T]) SetInc(field string, step ...any) (int64, error) {
+	return m.q.SetInc(field, step...)
+}
+
+// SetDec 字段原子自减。
+func (m *Model[T]) SetDec(field string, step ...any) (int64, error) {
+	return m.q.SetDec(field, step...)
 }
 
 // Limit 设置条数。

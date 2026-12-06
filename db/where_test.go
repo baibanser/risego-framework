@@ -92,7 +92,7 @@ func TestWhereParsing(t *testing.T) {
 			call: func(q *db.Query) *db.Query {
 				return q.Where("status", 1).Where("age", ">=", 18).Order("id desc").Limit(10, 20)
 			},
-			sql:  `SELECT * FROM "user" WHERE "status" = $1 AND "age" >= $2 ORDER BY id desc LIMIT 10 OFFSET 20`,
+			sql:  `SELECT * FROM "user" WHERE "status" = $1 AND "age" >= $2 ORDER BY "id" DESC LIMIT 10 OFFSET 20`,
 			args: []any{1, 18},
 		},
 	}

@@ -122,6 +122,14 @@ func parseWhere(logic string, field any, args ...any) (Expr, error) {
 		f(c)
 		return Expr{Logic: logic, Kind: KindGroup, Group: c.exprs}, nil
 
+	case func(*Query):
+		c := New(nil)
+		f(c)
+		return Expr{Logic: logic, Kind: KindExists, Value: c}, nil
+
+	case *Query:
+		return Expr{Logic: logic, Kind: KindExists, Value: f}, nil
+
 	case Expr:
 		f.Logic = logic
 		return f, nil
@@ -138,6 +146,10 @@ func parseFieldExpr(logic, field string, args []any) (Expr, error) {
 
 	case 1:
 		v := args[0]
+		// Where("id", subQuery) → EXISTS 子查询
+		if sub, ok := v.(*Query); ok {
+			return Expr{Logic: logic, Kind: KindExists, Value: sub}, nil
+		}
 		// 兼容 ThinkPHP 的 where('deleted_at', 'null') 写法
 		if s, ok := v.(string); ok {
 			switch strings.ToLower(strings.TrimSpace(s)) {

@@ -82,28 +82,217 @@ func (q *Query) Select() ([]map[string]any, error) {
 
 // Count 返回满足条件的行数。
 func (q *Query) Count() (int64, error) {
-	n := q.clone()
-	n.fields = []string{`COUNT(*) AS "__count"`}
-	n.orders = nil
-	n.limit = 0
-	n.offset = 0
-
-	row, err := n.Find()
+	v, err := q.aggregate("COUNT(*)", "")
 	if err != nil {
 		return 0, err
 	}
+	return toInt64(v), nil
+}
+
+// Sum 返回指定字段的和（对应 ThinkPHP 的 sum）。
+func (q *Query) Sum(field string) (float64, error) {
+	v, err := q.aggregate("SUM("+q.grammar().QuoteIdent(field)+")", "")
+	return toFloat64(v), err
+}
+
+// Min 返回指定字段的最小值。
+func (q *Query) Min(field string) (any, error) {
+	return q.aggregate("MIN("+q.grammar().QuoteIdent(field)+")", "")
+}
+
+// Max 返回指定字段的最大值。
+func (q *Query) Max(field string) (any, error) {
+	return q.aggregate("MAX("+q.grammar().QuoteIdent(field)+")", "")
+}
+
+// Avg 返回指定字段的平均值。
+func (q *Query) Avg(field string) (float64, error) {
+	v, err := q.aggregate("AVG("+q.grammar().QuoteIdent(field)+")", "")
+	return toFloat64(v), err
+}
+
+// aggregate 执行聚合函数。聚合不受排序与分页影响。
+func (q *Query) aggregate(expr, _ string) (any, error) {
+	if q.buildErr != nil {
+		return nil, q.buildErr
+	}
+	n := q.clone()
+	n.fields = []string{expr + ` AS "__agg"`}
+	n.orders = nil
+	n.limit = 0
+	n.offset = 0
+	// 聚合本身就是一个整体，GROUP BY 会让它变成多行——这里清掉，
+	// 需要「每组计数」应显式 Group + Field + Select，而不是期望 Count 返回多值。
+	n.groups = nil
+	n.havings = nil
+
+	row, err := n.Find()
+	if err != nil {
+		return nil, err
+	}
 	if row == nil {
-		return 0, nil
+		return nil, nil
 	}
-	switch v := row["__count"].(type) {
-	case int64:
-		return v, nil
-	case int:
-		return int64(v), nil
-	case float64:
-		return int64(v), nil
+	return row["__agg"], nil
+}
+
+// Column 返回某一列的值切片；指定 key 时返回 map[key]value（对应 ThinkPHP 的 column）。
+func (q *Query) Column(field string, key ...string) (any, error) {
+	n := q
+	if len(key) > 0 && key[0] != "" {
+		n = q.Field(key[0], field)
+	} else {
+		n = q.Field(field)
 	}
-	return 0, nil
+
+	rows, err := n.Select()
+	if err != nil {
+		return nil, err
+	}
+
+	if len(key) > 0 && key[0] != "" {
+		out := make(map[string]any, len(rows))
+		for _, r := range rows {
+			out[fmt.Sprint(r[key[0]])] = r[field]
+		}
+		return out, nil
+	}
+
+	out := make([]any, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r[field])
+	}
+	return out, nil
+}
+
+// Chunk 分块处理结果（对应 ThinkPHP 的 chunk）。
+//
+// 回调返回 false 时提前终止。返回 true 表示全部处理完毕。
+func (q *Query) Chunk(size int, fn func(rows []map[string]any) bool) error {
+	if size <= 0 {
+		return fmt.Errorf("db: chunk size must be positive")
+	}
+
+	page := 1
+	for {
+		rows, err := q.clone().Page(page, size).Select()
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		if !fn(rows) {
+			return nil
+		}
+		if len(rows) < size {
+			return nil
+		}
+		page++
+	}
+}
+
+// SetInc 把字段原子自增（对应 ThinkPHP 的 setInc）。
+func (q *Query) SetInc(field string, step ...any) (int64, error) {
+	return q.incDec(field, "+", step)
+}
+
+// SetDec 把字段原子自减（对应 ThinkPHP 的 setDec）。
+func (q *Query) SetDec(field string, step ...any) (int64, error) {
+	return q.incDec(field, "-", step)
+}
+
+func (q *Query) incDec(field, op string, step []any) (int64, error) {
+	if q.buildErr != nil {
+		return 0, q.buildErr
+	}
+	if q.conn == nil {
+		return 0, fmt.Errorf("db: connection is nil")
+	}
+
+	g := q.grammar()
+	delta := any(1)
+	if len(step) > 0 {
+		delta = step[0]
+	}
+
+	var sb strings.Builder
+	sb.WriteString("UPDATE ")
+	sb.WriteString(g.QuoteIdent(q.table))
+	sb.WriteString(" SET ")
+	sb.WriteString(g.QuoteIdent(field))
+	sb.WriteString(" = ")
+	sb.WriteString(g.QuoteIdent(field))
+	sb.WriteString(" ")
+	sb.WriteString(op)
+	sb.WriteString(" ")
+	sb.WriteString(g.Placeholder(1))
+
+	args := []any{delta}
+	if len(q.wheres) > 0 {
+		s, a := q.renderWheres(q.wheres, 1)
+		sb.WriteString(" WHERE ")
+		sb.WriteString(s)
+		args = append(args, a...)
+	}
+
+	res, err := q.conn.Exec(q.ctxOr(), sb.String(), args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected(), nil
+}
+
+// InsertAll 批量插入，返回首个自增 ID（对应 ThinkPHP 的 insertAll）。
+func (q *Query) InsertAll(rows []map[string]any) (int64, error) {
+	if q.buildErr != nil {
+		return 0, q.buildErr
+	}
+	if len(rows) == 0 {
+		return 0, fmt.Errorf("db: insertAll data is empty")
+	}
+	if q.conn == nil {
+		return 0, fmt.Errorf("db: connection is nil")
+	}
+
+	g := q.grammar()
+	cols := sortedKeys(rows[0])
+
+	var sb strings.Builder
+	args := make([]any, 0, len(rows)*len(cols))
+
+	sb.WriteString("INSERT INTO ")
+	sb.WriteString(g.QuoteIdent(q.table))
+	sb.WriteString(" (")
+	for i, c := range cols {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString(g.QuoteIdent(c))
+	}
+	sb.WriteString(") VALUES ")
+
+	for r, row := range rows {
+		if r > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString("(")
+		for i, c := range cols {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			args = append(args, row[c])
+			sb.WriteString(g.Placeholder(len(args)))
+		}
+		sb.WriteString(")")
+	}
+
+	res, err := q.conn.Exec(q.ctxOr(), sb.String(), args...)
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertID()
+	return id, nil
 }
 
 // Insert 插入一行，返回最后插入 ID（若无法获取则为 0）。
@@ -304,6 +493,22 @@ func toInt64(v any) int64 {
 			out = out*10 + int64(b-'0')
 		}
 		return out
+	}
+	return 0
+}
+
+func toFloat64(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int32:
+		return float64(n)
 	}
 	return 0
 }

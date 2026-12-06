@@ -19,6 +19,7 @@ import (
 	"github.com/baibanser/risego-framework/http/upload"
 	"github.com/baibanser/risego-framework/log"
 	"github.com/baibanser/risego-framework/session"
+	"github.com/baibanser/risego-framework/validate"
 )
 
 // Handler 是控制器方法与路由闭包的统一签名。
@@ -370,6 +371,23 @@ func (c *Context) Text(s string) *Response { return Text(s) }
 
 // Redirect 直接返回重定向。
 func (c *Context) Redirect(url string, code ...int) *Response { return Redirect(url, code...) }
+
+// Validate 用当前请求参数校验规则（对应 ThinkPHP 的 $this->validate()）。
+//
+// 数据取自 All()（query + body + 路由变量合并后的结果），因此表单提交
+// 与 JSON 提交都适用，不必手动取参数：
+//
+//	if err := c.Validate(validate.Rules{
+//	    "name": "require|max:25",
+//	    "email": "require|email",
+//	}); err != nil {
+//	    return c.Error(err.Error())
+//	}
+//
+// 也可通过第二个参数指定场景名。
+func (c *Context) Validate(rules validate.Rules, scene ...string) error {
+	return validate.New(rules).Check(c.All(), scene...)
+}
 
 // Abort 标记「响应已由我写出」，让框架停止后续处理。
 //

@@ -24,7 +24,7 @@ func ExampleTable() {
 	fmt.Println(args)
 
 	// Output:
-	// SELECT "id", "name" FROM "user" WHERE "status" = $1 AND "role" IN ($2, $3) ORDER BY id desc LIMIT 10
+	// SELECT "id", "name" FROM "user" WHERE "status" = $1 AND "role" IN ($2, $3) ORDER BY "id" DESC LIMIT 10
 	// [1 admin editor]
 }
 

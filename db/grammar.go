@@ -77,18 +77,60 @@ func (pgGrammar) QuoteIdent(name string) string {
 	if name == "" || name == "*" {
 		return name
 	}
-	// 字段表达式（JSON 路径、函数、原生别名）原样透传
+	// 函数/JSON 表达式：别名（AS xxx）仍需加引号，表达式主体原样透传。
+	// 判断别名要在 "(" 检查之前——`COUNT(*) as cnt` 两者都命中。
+	if i := indexAlias(name); i > 0 {
+		expr := strings.TrimSpace(name[:i])
+		alias := strings.TrimSpace(name[i+len(" as "):])
+		return pgGrammar{}.QuoteIdent(expr) + " AS " + quoteAlias(alias)
+	}
 	if strings.Contains(name, "->") || strings.Contains(name, "(") {
 		return name
 	}
-	if i := strings.Index(name, " as "); i > 0 {
-		return pgGrammar{}.QuoteIdent(name[:i]) + " AS " + pgGrammar{}.QuoteIdent(name[i+4:])
+	// 纯数字是字面量（如子查询里的 SELECT 1），加引号会变成「列名 1」
+	if isNumericLiteral(name) {
+		return name
 	}
 	if strings.Contains(name, ".") {
 		parts := strings.SplitN(name, ".", 2)
 		return pgGrammar{}.QuoteIdent(parts[0]) + "." + pgGrammar{}.QuoteIdent(parts[1])
 	}
-	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+	return quoteAlias(name)
+}
+
+// quoteAlias 引用一个别名；已带双引号的视为已处理，原样返回。
+func quoteAlias(s string) string {
+	if strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) && len(s) > 1 {
+		return s
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
+// isNumericLiteral 判断是否为纯数字（可带小数/负号）。
+func isNumericLiteral(s string) bool {
+	if s == "" {
+		return false
+	}
+	seenDigit := false
+	for i, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			seenDigit = true
+		case r == '.' || (r == '-' && i == 0):
+		default:
+			return false
+		}
+	}
+	return seenDigit
+}
+
+// indexAlias 返回别名关键字 " as " 的位置（大小写不敏感），没有则返回 -1。
+func indexAlias(s string) int {
+	lower := strings.ToLower(s)
+	if i := strings.Index(lower, " as "); i > 0 {
+		return i
+	}
+	return -1
 }
 
 func (pgGrammar) Placeholder(index int) string { return "$" + strconv.Itoa(index) }
