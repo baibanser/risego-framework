@@ -44,6 +44,7 @@ type App struct {
 
 	routes []RouteInfo
 	names  map[string]int
+	alias  map[string]string // 路由别名：alias → target
 
 	cfg   *config.Config
 	box   *container.Container
@@ -88,6 +89,7 @@ func New() *App {
 		tree:  radix.New(),
 		box:   container.New(),
 		names: map[string]int{},
+		alias: map[string]string{},
 	}
 	a.pool.New = func() any { return &Context{} }
 	a.errs = &defaultErrors{app: a}
@@ -324,6 +326,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 先剥离伪静态后缀再匹配：/index/user/read.html 与 /index/user/read 等价。
 	// 这一步必须在路由查找之前，否则带后缀的 URL 永远匹配不到。
 	reqPath := a.normalizeRequestPath(r.URL.Path)
+	// 路由别名在匹配前解析：别名对默认路由与域名路由都生效。
+	reqPath = a.resolveAlias(reqPath)
 
 	// deny_module_list 要在此之前生效：即便有人显式注册了
 	// /common/xxx，也不应该能从 URL 访问到（TP 里 common 就是不可路由的）。
@@ -780,6 +784,120 @@ func (r *Route) Name(name string) *Route {
 
 // Path 返回路由路径。
 func (r *Route) Path() string { return r.app.routes[r.idx].Path }
+
+// Alias 给路径起别名（路由别名）：alias 上的一切请求按 target 匹配。
+//
+//	app.Alias("/articles", "/posts")
+//	app.Alias("/p/:id", "/posts/:id") // 参数段原样跟随
+//
+// 别名在路由查找之前解析（在伪静态剥离之后），对默认路由与域名
+// 路由都生效；别名可以指向另一个别名，但禁止成环——注册时检测，
+// 成环直接 panic（循环重定向是配置事故，等到线上 404 才发现太晚）。
+// target 是否真的注册了路由不在 Alias 的职责内：没注册就照常 404，
+// 不做「别名必须指向存在路由」的校验，允许先起别名后注册路由。
+func (a *App) Alias(alias, target string) {
+	alias = normalizeAliasPath(alias)
+	target = normalizeAliasPath(target)
+	if alias == target {
+		panic(fmt.Sprintf("rise: 别名 %s 不能指向自己", alias))
+	}
+
+	// 沿 target 链走下去，若回到 alias 自身就是环
+	cur := target
+	for i := 0; i <= len(a.alias); i++ {
+		if cur == alias {
+			panic(fmt.Sprintf("rise: 别名成环: %s → %s → %s", alias, target, alias))
+		}
+		next, ok := a.alias[cur]
+		if !ok {
+			break
+		}
+		cur = next
+	}
+	a.alias[alias] = target
+}
+
+// normalizeAliasPath 规范化别名路径：以 / 开头、不以 / 结尾。
+func normalizeAliasPath(p string) string {
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return strings.TrimSuffix(p, "/")
+}
+
+// resolveAlias 把别名路径解析为最终目标。
+//
+// 别名支持参数段：alias "/articles/:id" 能匹配请求 "/articles/42"，
+// 捕获的参数值代入 target 的对应段（"/posts/:id" → "/posts/42"）。
+// 链式跟随，有环保护（注册时已拒绝成环，这里是兜底）。
+func (a *App) resolveAlias(path string) string {
+	for i := 0; i < len(a.alias)+1; i++ {
+		next, ok := a.matchAlias(path)
+		if !ok {
+			return path
+		}
+		path = next
+	}
+	return path
+}
+
+// matchAlias 找第一条匹配 path 的别名，返回代入参数后的目标路径。
+//
+// 匹配规则：段数相同；静态段全等；alias 的参数段（:name）匹配任意
+// 非空段并捕获。target 的参数段优先用捕获值替换，没有对应捕获时
+// 保留参数记号（交给路由层的参数匹配）。
+func (a *App) matchAlias(path string) (string, bool) {
+	// 精确匹配快速路径（也是无参数别名的常规路径）
+	if target, ok := a.alias[path]; ok {
+		return target, true
+	}
+
+	segs := splitAliasSegs(path)
+	for alias, target := range a.alias {
+		aSegs := splitAliasSegs(alias)
+		if len(aSegs) != len(segs) {
+			continue
+		}
+		var params []string // 第 i 个参数段捕获的值（按 alias 中出现顺序）
+		matched := true
+		for i, s := range aSegs {
+			if strings.HasPrefix(s, ":") {
+				params = append(params, segs[i])
+				continue
+			}
+			if s != segs[i] {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+
+		tSegs := splitAliasSegs(target)
+		out := make([]string, len(tSegs))
+		pi := 0
+		for i, s := range tSegs {
+			if strings.HasPrefix(s, ":") && pi < len(params) {
+				out[i] = params[pi]
+				pi++
+				continue
+			}
+			out[i] = s
+		}
+		return "/" + strings.Join(out, "/"), true
+	}
+	return path, false
+}
+
+// splitAliasSegs 把路径拆成段；根路径返回空切片。
+func splitAliasSegs(p string) []string {
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return nil
+	}
+	return strings.Split(p, "/")
+}
 
 // Method 返回路由方法。
 func (r *Route) Method() string { return r.app.routes[r.idx].Method }

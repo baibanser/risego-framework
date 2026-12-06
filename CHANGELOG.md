@@ -36,6 +36,12 @@
   动作方法批量注册到前缀——`GetXxx`=GET、`PostXxx`=POST、裸动作=任意动词；
   动作名转 snake_case 路径段（`UserInfo` → `/blog/user_info`）；
   自动命名 `blog.read` 可直接 `app.URL` 反查；签名不符启动期 panic
+- **流式游标** `Cursor()`（TP `cursor()`）：`db.Query.Cursor()` 与
+  `orm.Model.Cursor()` 返回 `iter.Seq2` 逐行迭代，大结果集不整载内存；
+  提前 break 安全关闭结果集；模型层自动应用全局范围，不做关联预加载
+- **路由别名** `app.Alias(alias, target)`：别名上的一切请求按目标匹配，
+  支持参数段（`/articles/:id` → `/posts/:id`，捕获值代入）与链式别名；
+  对默认路由与域名路由都生效；成环启动期 panic
 - **CSRF 表单令牌**（TP `token`/`checkToken`）：`http/csrf` 包三件套——
   `csrf.Middleware()` 全站防护（非幂等请求统一校验，失败 403 短路，
   支持 `X-CSRF-Token` 请求头供 Ajax/JSON）；验证器 `token` 规则
