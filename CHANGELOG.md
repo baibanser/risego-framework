@@ -10,7 +10,7 @@
 - M6：模板自定义标签注册
 - M8：文档站、基准对比报告
 
-## [0.1.0] - 尚未发布
+## [0.1.0] - 2026-12-06
 
 首个可运行版本。目标是「能完整支撑一个 TP 风格业务系统」。
 
@@ -113,3 +113,4 @@
 - 模板的自定义标签注册未实现；`{php}` / `{assign}` 不支持（有意）
 
 [Unreleased]: https://github.com/baibanser/risego-framework/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/baibanser/risego-framework/releases/tag/v0.1.0
