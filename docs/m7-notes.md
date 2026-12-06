@@ -267,3 +267,89 @@ JOIN pg_namespace n ON n.oid = a.attrelid::regnamespace
 `attrelid` 是**表**的 OID，`regnamespace` 是**命名空间**的 OID——这个 cast 不存在。有意思的是它不报错，只是查询返回 0 行，于是输出「2 张表，0 个字段」。
 
 修法老老实实 JOIN `pg_class` 拿 `relnamespace`。教训：**SQL 里的类型转换写错了，PostgreSQL 有时会静默不返回数据**，必须验证结果非空，不能只看「没报错」。
+
+---
+
+## 九、console 自定义命令（第三批）
+
+### 9.1 为什么手写而不引入 cobra
+
+框架的直接依赖一直是三个（`pgx` / `yaml.v3` / `go-redis`）。cobra 会把依赖树撑开一大截
+（`pflag`、`viper` 相关的间接依赖），而我们需要的只是「命令名 + 位置参数 + 选项」。
+
+手写解析一共约 150 行，换来的是：依赖不变、行为完全可预测、报错信息可以自己写。
+
+### 9.2 入口语义：有参数跑命令，无参数起服务
+
+Go 编译成一个二进制，不像 PHP 有 `php think` 和 `public/index.php` 两个入口。
+所以入口只能靠参数区分：
+
+```go
+route.Register(app)          // 先注册路由，内置 route:list 依赖它
+
+k := console.New(app)
+k.Add(cmd.Hello())
+
+if len(os.Args) > 1 {
+    os.Exit(k.Run(os.Args[1:]))   // 有参数 → 命令
+}
+app.Run()                          // 无参数 → HTTP 服务
+```
+
+这带来一个连带改动：**地址不再通过参数传**。原来 `go run . :9000` 把第一个参数当地址，
+现在第一个参数是命令名，地址改为读配置或 `APP_ADDR` 环境变量。
+`rise run :9000` 保留兼容——CLI 内部把它转成 `APP_ADDR=:9000`。
+
+### 9.3 未声明的选项直接报错
+
+```bash
+$ go run . hello --tim 2
+hello: 未知选项 --tim
+
+用法: hello [name] [--times 3]
+```
+
+对比"静默忽略未知选项"：用户拼错 `--tim`，命令跑起来、用的是默认值，结果看起来"没生效"。
+这种 bug 的排查成本远高于一行报错。
+
+代价是命令必须用 `Flags` 声明所有选项。这是显式的代价，值得。
+
+### 9.4 命令里的 app 访问
+
+```go
+Run: func(c *console.Context) error {
+    conn, err := c.DB()          // 延迟连接，首次调用才建池
+    if err != nil { return err }
+    _ = c.Config().String("app.name")
+    c.Log().Info("started", "n", 1)
+    c.Printf("处理 %d 条\n", c.FlagInt("limit"))
+    return nil
+}
+```
+
+`console.Context` 与 HTTP 的 `*rise.Context` 是两个类型——命令没有请求，
+但需要 DB / 配置 / 日志和参数。混成一个类型会让两边都长出用不上的方法。
+
+### 9.5 内置命令
+
+| 命令 | 说明 |
+|---|---|
+| `list` | 列出全部命令（自定义与内置分组显示） |
+| `route:list` | 路由表，复用 `app.Routes()` |
+
+内置命令和用户命令放在同一张表里，只是帮助里分组——这样"查命令"永远是一个入口，
+不需要记哪些是框架自带。
+
+`route:list` 之所以做成命令而不是 CLI 实现：它需要应用的路由已注册，
+在应用进程里跑最直接（CLI 得 `go run . route:list` 转发，多一层）。
+
+### 9.6 与 rise CLI 的关系
+
+```
+rise new / route:gen / make:controller / db:inspect    ← 开发期工具，不依赖运行中的应用
+go run . <command>                                     ← 应用自己的命令
+rise run <command>                                     ← 转发给应用，等价于上面
+```
+
+分工原则：**生成代码的工具归 CLI，操作数据的归应用命令**。
+前者不需要数据库连接和业务代码，后者需要。

@@ -72,10 +72,10 @@ func usage() {
 用法:
   rise new <name> [--module <path>] [--framework <path>]
         创建应用骨架。--framework 指向本地框架源码时会写入 replace。
-  rise run [addr]
-        启动开发服务器（等价于 go run .）
+  rise run [addr] [command...]
+        启动开发服务器；带命令时转发给应用（如 rise run route:list）
   rise route:list
-        列出路由（等价于 go run . routes）
+        列出路由（等价于 go run . route:list）
   rise route:gen
         扫描 app/*/controller，生成 route/gen.go（零反射）
   rise make:controller <module/Name>
@@ -182,6 +182,16 @@ func detectFrameworkPath() string {
 
 func cmdRun(args []string) {
 	requireAppDir()
+
+	// 兼容 rise run :9000：地址不再通过参数传给 main，
+	// 改为环境变量覆盖配置（main 的参数位让给子命令）。
+	if len(args) > 0 && strings.HasPrefix(args[0], ":") {
+		if err := os.Setenv("APP_ADDR", args[0]); err != nil {
+			fatal(err.Error())
+		}
+		args = args[1:]
+	}
+
 	goArgs := append([]string{"run", "."}, args...)
 	if err := run("", "go", goArgs...); err != nil {
 		fatal(err.Error())
@@ -213,7 +223,7 @@ func displayBase(base string) string {
 
 func cmdRouteList() {
 	requireAppDir()
-	if err := run("", "go", "run", ".", "routes"); err != nil {
+	if err := run("", "go", "run", ".", "route:list"); err != nil {
 		fatal(err.Error())
 	}
 }

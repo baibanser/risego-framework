@@ -1,14 +1,14 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"os"
-	"text/tabwriter"
 
 	rise "github.com/baibanser/risego-framework"
+	"github.com/baibanser/risego-framework/console"
 	"github.com/baibanser/risego-framework/exception"
 
+	"__MODULE__/app/cmd"
 	"__MODULE__/route"
 )
 
@@ -21,28 +21,22 @@ func main() {
 
 	app.SetErrorRenderer(&exception.Renderer{Debug: app.IsDebug()})
 
+	// 路由要在命令之前注册：内置的 route:list 依赖它
 	route.Register(app)
 
-	// rise route:list / go run . routes
-	if len(os.Args) > 1 && os.Args[1] == "routes" {
-		printRoutes(app)
-		return
+	k := console.New(app)
+	k.Add(cmd.Hello())
+
+	// 带参数走命令行，不带参数启动 HTTP 服务。
+	//
+	//	go run .              启动服务（地址见 config/app.yaml）
+	//	go run . route:list   列出路由
+	//	go run . hello 张三    执行自定义命令
+	if len(os.Args) > 1 {
+		os.Exit(k.Run(os.Args[1:]))
 	}
 
-	addr := ""
-	if len(os.Args) > 1 {
-		addr = os.Args[1]
-	}
-	if err := app.Run(addr); err != nil {
+	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
-}
-
-func printRoutes(app *rise.App) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "METHOD\tPATH\tNAME")
-	for _, r := range app.Routes() {
-		fmt.Fprintf(w, "%s\t%s\t%s\n", r.Method, r.Path, r.Name)
-	}
-	_ = w.Flush()
 }

@@ -8,7 +8,6 @@
 ### 计划中
 
 - M6：模板自定义标签注册
-- M7：`console` 自定义命令注册
 - M8：文档站、基准对比报告
 
 ## [0.1.0] - 尚未发布
@@ -62,6 +61,7 @@
 ### 工具
 
 - `rise new` / `run` / `route:list` / `route:gen` / `make:controller` / `make:model` / `db:inspect`
+- `console`：自定义命令（显式注册、未声明选项直接报错），内置 `list` / `route:list`
 - 应用骨架（`scaffold/`，go:embed）
 - `db:inspect`：读 `pg_catalog` 生成模型，含双向关联、可空指针、软删除识别
 

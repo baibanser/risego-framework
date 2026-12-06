@@ -156,6 +156,44 @@ DATABASE_HOST=127.0.0.1
 
 完整可运行示例：[`examples/basic`](examples/basic)。
 
+## 命令行命令
+
+应用里加一个命令，对应 TP 的 `php think`：
+
+```go
+// app/cmd/clean.go
+func CleanLogs() console.Command {
+    return console.Command{
+        Name:  "log:clean",
+        Usage: "log:clean [--days 7]",
+        Desc:  "清理 N 天前的日志",
+        Flags: []console.Flag{{Name: "days", Short: "d", Default: "7", Usage: "保留天数"}},
+        Run: func(c *console.Context) error {
+            c.Printf("清理 %d 天前的日志\n", c.FlagInt("days"))
+            return nil
+        },
+    }
+}
+```
+
+```go
+// main.go
+k := console.New(app)
+k.Add(cmd.CleanLogs())
+if len(os.Args) > 1 {
+    os.Exit(k.Run(os.Args[1:]))
+}
+app.Run()
+```
+
+```bash
+go run . log:clean --days 30
+go run . list            # 看有哪些命令
+go run . help log:clean  # 看某个命令的选项
+```
+
+未声明的选项会直接报错（`--day` 拼错不会静默跑成默认值）。内置 `list` 与 `route:list`。
+
 ## 从现有库生成模型
 
 ```bash
@@ -219,7 +257,7 @@ func TestPing(t *testing.T) {
 | M4 | ORM（关联、时间戳、软删除、获取器） | ✅ 完成（7 类关联 / 嵌套预载 / WithCount） |
 | M5 | 验证器 / 分页 / 上传 / Session / Cache | ✅ 完成 |
 | M6 | TP 模板语法引擎 | 🔄 核心语法齐备：变量/过滤器/volist/foreach/if/switch/for/include/extend ✅ |
-| M7 | 控制台 + 代码生成 | 🔄 进行中：new / run / route:list / make:controller / route:gen / **db:inspect** / make:model ✅ |
+| M7 | 控制台 + 代码生成 | ✅ new / run / route:list / make:controller / route:gen / db:inspect / make:model / **console 自定义命令** |
 
 ### M0 的关键结论（已影响设计）
 

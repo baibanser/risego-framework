@@ -1,0 +1,36 @@
+// Package cmd 存放自定义命令。
+//
+// 一个命令就是一个 console.Command 结构体；在 main.go 里 k.Add(cmd.Xxx()) 注册。
+// 参照 ThinkPHP：php think hello  ↔  go run . hello
+package cmd
+
+import (
+	"github.com/baibanser/risego-framework/console"
+)
+
+// Hello 是示例命令，演示位置参数与选项。不需要就整个文件删掉。
+func Hello() console.Command {
+	return console.Command{
+		Name:  "hello",
+		Usage: "hello [name] [--times 3]",
+		Desc:  "打个招呼（示例命令）",
+		Flags: []console.Flag{
+			{Name: "times", Short: "t", Default: "1", Usage: "重复次数"},
+		},
+		Run: func(c *console.Context) error {
+			name := c.Arg(0)
+			if name == "" {
+				name = "world"
+			}
+
+			// 命令里可以正常用数据库、配置、日志
+			// conn, err := c.DB()
+			c.Log().Info("hello command", "name", name)
+
+			for i := 0; i < c.FlagInt("times", 1); i++ {
+				c.Printf("hello, %s\n", name)
+			}
+			return nil
+		},
+	}
+}

@@ -65,6 +65,66 @@ func main() {
 
 **注意**：`defer app.Close()` 不是可选项。忘了它，进程退出时数据库连接和日志缓冲不会 flush。
 
+### 2.1.1 命令行命令
+
+```php
+// TP：php think crawl:posts --limit 10
+class CrawlPosts extends Command {
+    protected function configure() {
+        $this->setName('crawl:posts')->addOption('limit', null, Option::VALUE_OPTIONAL, '', 10);
+    }
+    protected function execute(Input $input, Output $output) {
+        $output->writeln('ok');
+    }
+}
+```
+
+```go
+// RiseGo：go run . crawl:posts --limit 10
+func CrawlPosts() console.Command {
+    return console.Command{
+        Name:  "crawl:posts",
+        Usage: "crawl:posts [--limit 10]",
+        Flags: []console.Flag{{Name: "limit", Short: "l", Default: "10", Usage: "条数"}},
+        Run: func(c *console.Context) error {
+            conn, err := c.DB()
+            if err != nil {
+                return err
+            }
+            _ = conn
+            c.Printf("处理 %d 条\n", c.FlagInt("limit"))
+            return nil
+        },
+    }
+}
+```
+
+在 `main.go` 里注册：
+
+```go
+k := console.New(app)
+k.Add(cmd.CrawlPosts())
+if len(os.Args) > 1 {
+    os.Exit(k.Run(os.Args[1:]))
+}
+```
+
+| TP | RiseGo | 说明 |
+|---|---|---|
+| `class X extends Command` | `func X() console.Command` | 无继承，函数返回结构体 |
+| `$input->getArgument(0)` | `c.Arg(0)` | 越界返回空串，不 panic |
+| `$input->getOption('limit')` | `c.Flag("limit")` / `FlagInt` / `FlagBool` | |
+| `$output->writeln()` | `c.Printf()` / `Println()` | |
+| `php think` | `go run .`（无参数则起服务） | 单二进制，靠参数区分 |
+| `php think list` | `go run . list` | |
+| 命令目录 `command/` | `app/cmd/` | 在 `main.go` 显式注册 |
+
+**两处需要改变习惯**：
+
+1. **没有"只跑命令"的入口**。Go 只有一个二进制，所以不带参数就是起 HTTP 服务。
+   要让命令在后台跑（cron），用 `go build` 出来的二进制 + `./app crawl:posts`。
+2. **选项必须声明**。`--limt`（拼错）会直接报错，不像 TP 那样静默忽略——这是有意的。
+
 ---
 
 ### 2.2 路由

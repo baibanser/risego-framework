@@ -25,9 +25,49 @@ rise route:list       # 查看路由
 不用 CLI 也可以：
 
 ```bash
-go run .
-go run . routes
+go run .                  # 起服务
+go run . route:list       # 列路由
+go run . hello 张三        # 执行自定义命令
+go run . help             # 看有哪些命令
 ```
+
+## 自定义命令
+
+`app/cmd/` 下每个文件是一个命令，`main.go` 里注册：
+
+```go
+k := console.New(app)
+k.Add(cmd.Hello(), cmd.CleanLogs())
+```
+
+写一个命令：
+
+```go
+func CleanLogs() console.Command {
+    return console.Command{
+        Name:  "log:clean",
+        Usage: "log:clean [--days 7]",
+        Desc:  "清理 N 天前的日志",
+        Flags: []console.Flag{
+            {Name: "days", Short: "d", Default: "7", Usage: "保留天数"},
+        },
+        Run: func(c *console.Context) error {
+            conn, err := c.DB()          // 命令里可以直接用 DB / 配置 / 日志
+            if err != nil {
+                return err
+            }
+            _ = conn
+            c.Printf("清理 %d 天前的日志\n", c.FlagInt("days"))
+            return nil
+        },
+    }
+}
+```
+
+提示词：
+- 参数越界返回空串而不是 panic
+- 拼错的选项会直接报错（不会静默跑成默认值）
+- 命令出错返回 error 即可，退出码自动是 1
 
 ## 加一个接口
 
