@@ -84,6 +84,24 @@ func (b *Base) ToMap() map[string]any {
 		out[name+"_count"] = n
 	}
 
+	// 虚拟字段：只有获取器、没有对应列。
+	//
+	// ThinkPHP 的 toArray() 会把 getStatusTextAttr 定义的 status_text 一并输出，
+	// 这里对齐——否则模板里 {$vo.status_text} 永远是空，而且不报错。
+	// visible 是白名单语义，虚拟字段同样受它约束。
+	for col, gi := range mt.Getters {
+		if _, isColumn := mt.ColIndex[col]; isColumn {
+			continue
+		}
+		if len(b.visible) > 0 && !b.visible[col] {
+			continue
+		}
+		if b.hidden[col] {
+			continue
+		}
+		out[col] = callMethod(rv, gi, nil)
+	}
+
 	for _, col := range b.appended {
 		if b.hidden[col] {
 			continue

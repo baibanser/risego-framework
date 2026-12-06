@@ -1,0 +1,19 @@
+{extend name="layout/base" /}
+
+{block name="title"}写文章{/block}
+
+{block name="content"}
+<h1>写文章</h1>
+
+<form class="stack" method="post" action="/post">
+  <label>
+    标题
+    <input name="title" maxlength="100" required autofocus>
+  </label>
+  <label>
+    正文
+    <textarea name="body" rows="12" required></textarea>
+  </label>
+  <button type="submit">发布</button>
+</form>
+{/block}

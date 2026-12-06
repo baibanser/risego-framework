@@ -2,12 +2,13 @@
 
 > 用 Go 复刻 ThinkPHP 5.1 的心智模型，而不是翻译它的代码。
 
-**状态：M4 进行中。** M0 验证 API 形态，M1 运行时内核，M2 可运行脚手架，M3 数据层（真实 PG 验证），M4 已交付自动时间戳 / 软删除 / 脏检查。
+**状态：M4 已完成，M7 代码生成可用，迁移指南已就绪。** M0 验证 API 形态，M1 运行时内核，M2 可运行脚手架，M3 数据层（真实 PG 验证），M4 已交付自动时间戳 / 软删除 / 脏检查。
 
 - 运行时：Go 1.27+ / PostgreSQL 18
 - 模块：`github.com/baibanser/risego-framework`
 - 许可证：Apache-2.0（拟）
 - 上游规划：[`docs/risego-plan-v1.0.md`](../docs/risego-plan-v1.0.md)
+- **从 ThinkPHP 迁移**：[`docs/migration-guide.md`](docs/migration-guide.md)
 - M0 评审记录：[`docs/m0-review.md`](docs/m0-review.md)
 - M3 数据层验证：[`docs/m3-notes.md`](docs/m3-notes.md)
 - M4 模型层进展：[`docs/m4-notes.md`](docs/m4-notes.md)
@@ -66,6 +67,17 @@ rise route:list                 # 列出路由
 rise make:controller index/User # 生成控制器，并自动注册路由
 rise route:gen                  # 扫描 app/*/controller 重新生成路由
 ```
+
+## 完整示例
+
+`examples/blog` 是一个 TP 风格的完整模块，对着它可以直观看清迁移前后的差别：
+
+```bash
+cd examples/blog
+go run .                 # http://127.0.0.1:8000
+```
+
+包含：列表（搜索 + 分页）、详情（预载评论）、创建（绑定 + 验证）、软删除、布局继承模板、缓存与失效。
 
 ## 手工搭建
 
@@ -196,7 +208,8 @@ func TestPing(t *testing.T) {
 ├── scaffold/          # 应用骨架模板（go:embed）
 ├── cmd/rise/          # CLI：new / run / route:list / make:controller
 ├── spikes/            # 4 个可运行的形态验证程序
-└── examples/basic/    # 最小可运行应用
+├── examples/basic/    # 最小可运行应用
+└── examples/blog/     # 完整示例：分页/搜索/关联/验证/模板/缓存（迁移指南的标准答案）
 ```
 
 ## 设计原则

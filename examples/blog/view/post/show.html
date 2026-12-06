@@ -1,0 +1,29 @@
+{extend name="layout/base" /}
+
+{block name="title"}{$title}{/block}
+
+{block name="content"}
+<article>
+  <h1>{$title}</h1>
+  <p class="meta">{$created_at|date='Y-m-d H:i'} · {$status_text}</p>
+  <div class="body">{$body|raw}</div>
+</article>
+
+<h2>评论</h2>
+
+{notempty name="comments"}
+<ul class="comments">
+  {volist name="comments" id="cm"}
+  <li>
+    <strong>{$cm.author}</strong>
+    <small class="meta">{$cm.created_at|date='Y-m-d H:i'}</small>
+    <p>{$cm.body}</p>
+  </li>
+  {/volist}
+</ul>
+{else/}
+<p class="empty">还没有评论。</p>
+{/notempty}
+
+<p><a href="/">← 返回列表</a></p>
+{/block}

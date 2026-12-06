@@ -219,3 +219,53 @@ GET /page → <h1>RiseGo 模板示例</h1>
 | 模板里的 `{$vo.name|default}` 嵌套取值 | 目前过滤器只作用于整个表达式 |
 
 剩下的是锦上添花。核心语法（变量、循环、条件、布局、包含）已经齐了，足够迁移一个真实项目。
+
+---
+
+## 十、转义边界：什么该转，什么不该转（写迁移指南时补充）
+
+默认转义是对的，但「框架自己构造的 HTML」不该被再转一次。
+
+### 10.1 用 `template.HTML` 表达「已可信」
+
+`Page.HTML()` 一开始返回 `string`，模板里 `{$page.HTML}` 输出成：
+
+```html
+&lt;ul class=&#34;pagination&#34;&gt;&lt;li&gt;...
+```
+
+页面直接显示源码。修法不是让用户写 `|raw`（每个分页条都要记得加，迟早漏），而是**让返回类型表达意图**：
+
+```go
+func (p *Page[T]) HTML() template.HTML
+```
+
+`html/template` 看到 `template.HTML` 就不转义。`ctx.View()` 早就这么做了，`Page.HTML()` 是漏掉的那一个。
+
+现在的边界很清楚：
+
+| 值 | 转义 | 来源 |
+|---|---|---|
+| `string` | ✅ | 数据库字段、用户输入、`Attr()` |
+| `template.HTML` | ❌ | `ctx.View()`、`page.HTML()` |
+| `{$x\|raw}` | ❌ | 用户显式声明 |
+
+**模型字段一律当不可信**——它们来自数据库，而数据库里可能有用户提交的内容。
+
+### 10.2 测试要断言真实标签，不是关键词
+
+原来那条测试：
+
+```go
+if !strings.Contains(body, "pagination") { ... }
+```
+
+转义后是 `&lt;ul class=&#34;pagination&#34;&gt;`，**仍然包含 "pagination"**，所以测试通过、bug 存活。
+
+改成断言未转义的标签：
+
+```go
+if !strings.Contains(body, `<ul class="pagination">`) { ... }
+```
+
+这条教训通用：**验证渲染结果时，断言的是「渲染出来的结构」，不是「出现过某个词」**。关键词断言对转义、编码、截断全都免疫不了。

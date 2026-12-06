@@ -76,7 +76,7 @@ func TestHTMLEscaping(t *testing.T) {
 	p := paginate.New([]int{}, 30, 2, 10).
 		WithContext("/user", url.Values{"q": []string{"a&b"}})
 
-	html := p.HTML()
+	html := string(p.HTML())
 	if !strings.HasPrefix(html, `<ul class="pagination">`) {
 		t.Fatalf("HTML 结构不符: %s", html)
 	}
@@ -89,12 +89,12 @@ func TestHTMLEscaping(t *testing.T) {
 
 	// 第一页：上一页应禁用
 	first := paginate.New([]int{}, 30, 1, 10).WithContext("/user", nil)
-	if !strings.Contains(first.HTML(), `<li class="disabled"><span>«</span></li>`) {
+	if !strings.Contains(string(first.HTML()), `<li class="disabled"><span>«</span></li>`) {
 		t.Fatalf("第一页的上一页应禁用: %s", first.HTML())
 	}
 	// 最后一页：下一页应禁用
 	last := paginate.New([]int{}, 30, 3, 10).WithContext("/user", nil)
-	if !strings.Contains(last.HTML(), `<li class="disabled"><span>»</span></li>`) {
+	if !strings.Contains(string(last.HTML()), `<li class="disabled"><span>»</span></li>`) {
 		t.Fatalf("最后一页的下一页应禁用: %s", last.HTML())
 	}
 	// 参数已转义，不能出现裸 &

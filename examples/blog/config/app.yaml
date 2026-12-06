@@ -1,0 +1,9 @@
+app:
+  name: risego-blog
+  env: local
+  debug: true
+  addr: 127.0.0.1:8000
+
+log:
+  level: debug
+  json: false

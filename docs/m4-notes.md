@@ -398,3 +398,57 @@ users[0].ToMap()["posts_count"] // 2
 构造时填上。
 
 教训：**结构体字段"看起来总会有人填"的时候，往往没人填**。新代码第一次用上它的时候就炸了。
+
+---
+
+## 十、虚拟字段与输出边界（写迁移指南时发现）
+
+写 `examples/blog` 时踩到：`{$vo.status_text}` 渲染成空，而且不报错。
+
+原因有两层：
+
+1. **`ToMap()` 只遍历真实列**。`status_text` 没有对应表字段，只存在于获取器里，所以根本没进输出。
+2. **虚拟字段的获取器入参是 `nil`**。没有列值可传，示例里 `if v.(int) == 1` 永远不成立。
+
+### 10.1 修法一：虚拟字段自动进 ToMap
+
+TP 的 `toArray()` 会把 `getStatusTextAttr` 定义的 `status_text` 一并输出。这里对齐：
+
+```go
+for col, gi := range mt.Getters {
+    if _, isColumn := mt.ColIndex[col]; isColumn {
+        continue          // 有列的走主循环
+    }
+    if len(b.visible) > 0 && !b.visible[col] { continue }
+    if b.hidden[col] { continue }
+    out[col] = callMethod(rv, gi, nil)
+}
+```
+
+`visible` 是白名单语义，虚拟字段同样受约束——否则 `Visible("id")` 之后又冒出个 `status_text`，白名单就形同虚设。
+
+### 10.2 修法二：约定「虚拟字段从接收者读其他字段」
+
+签名统一 `func(v any) any` 不变，但要讲清楚 `v` 的语义：
+
+| 字段类型 | `v` 是什么 |
+|---|---|
+| 有对应列 | 该列的原始值（对应 TP 的 `$value`） |
+| 虚拟字段 | `nil` |
+
+需要读其他字段时从接收者取——TP 的 `getXxxAttr($value, $data)` 里那个 `$data`，在 Go 里就是「方法接收者本身」：
+
+```go
+func (p *Post) GetStatusTextAttr(any) any {
+    if p.Status == 1 { return "已发布" }   // p 就是那一行数据
+    return "草稿"
+}
+```
+
+比 TP 更好的是**类型安全**：`p.Status` 是 `int`，不是 `array` 里取出来的 `mixed`。
+
+### 10.3 为什么这类问题只有真跑才会发现
+
+`ToMap()` 不报错、模板不报错、编译也不报错——**只是输出空字符串**。单测断言 `m["status_text"] != nil` 能抓到；但如果测试只覆盖真实列，就永远发现不了。
+
+这也是为什么值得有一个端到端示例：它不替代单测，但能抓到「模块都对、拼起来不对」的问题。

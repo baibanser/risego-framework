@@ -9,6 +9,7 @@ package paginate
 
 import (
 	"fmt"
+	"html/template"
 	"net/url"
 	"strconv"
 	"strings"
@@ -156,7 +157,11 @@ func (p *Page[T]) Links() []Link {
 }
 
 // HTML 渲染分页条（与 ThinkPHP 的 Bootstrap 结构一致）。
-func (p *Page[T]) HTML() string {
+//
+// 返回 template.HTML 而不是 string：这是一个已构造好的可信 HTML 片段，
+// 返回 string 会让模板里的 {$page.HTML} 被 html/template 二次转义，
+// 页面直接显示成 &lt;ul&gt; 源码。类型标记表达了「这段不需要转义」的意图。
+func (p *Page[T]) HTML() template.HTML {
 	var b strings.Builder
 	b.WriteString(`<ul class="pagination">`)
 
@@ -174,7 +179,7 @@ func (p *Page[T]) HTML() string {
 	}
 
 	b.WriteString(`</ul>`)
-	return b.String()
+	return template.HTML(b.String())
 }
 
 // ToMap 返回适合 JSON 输出的结构。

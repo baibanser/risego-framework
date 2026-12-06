@@ -100,8 +100,10 @@ func TestViewWithPaginator(t *testing.T) {
 	})
 
 	body := a.Client().Get("/list").Body.String()
-	if !strings.Contains(body, "pagination") {
-		t.Fatalf("分页条未渲染: %s", body)
+	// 必须断言未转义的真实标签：只看 "pagination" 子串的话，
+	// 被转义成 &lt;ul class=&#34;pagination&#34;&gt; 也能通过。
+	if !strings.Contains(body, `<ul class="pagination">`) {
+		t.Fatalf("分页条被转义或未渲染: %s", body)
 	}
 }
 
