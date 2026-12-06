@@ -36,7 +36,53 @@ func FuncMap() template.FuncMap {
 		"num":      numOf,
 		"is_empty": isEmptyOf,
 		"seq":      seqOf,
+		"slice":    sliceOf,
+		"add":      func(a, b int) int { return a + b },
 	}
+}
+
+// sliceOf 实现 slice v start [end]，越界时自动截断到合法范围。
+//
+// 为什么要 clamp 而不是直接 panic：模板里的 offset/length 常来自配置或用户输入，
+// 边界写错时应该输出少一些数据，而不是让整页 500。这与 Go 切片 panic 的取舍相反，
+// 但模板是「展示层」，容错优先。
+func sliceOf(v any, args ...int) any {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return []any{}
+	}
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array, reflect.String:
+	default:
+		return v
+	}
+
+	n := rv.Len()
+	start, end := 0, n
+	if len(args) > 0 {
+		start = args[0]
+	}
+	if len(args) > 1 {
+		end = args[1]
+	}
+
+	if start < 0 {
+		start = 0
+	}
+	if start > n {
+		start = n
+	}
+	if end < start {
+		end = start
+	}
+	if end > n {
+		end = n
+	}
+
+	if rv.Kind() == reflect.String {
+		return rv.String()[start:end]
+	}
+	return rv.Slice(start, end).Interface()
 }
 
 // Get 按点路径从任意值里取值。

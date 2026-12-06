@@ -1,0 +1,139 @@
+package validate
+
+import (
+	"fmt"
+	"sync"
+
+	"github.com/baibanser/risego-framework/db"
+)
+
+// 本文件承担三件事：
+//
+//  1. 需要外部依赖的规则（unique 要查库）
+//  2. 自定义规则注册（Extend）
+//  3. 与请求/上下文有关的规则（token）
+//
+// 与 rules.go 的纯函数规则分开：纯函数好测、无副作用；需要 IO 的规则
+// 一旦和它们混在一起，单测就得准备数据库。
+
+// Registrar 由需要外部依赖的规则实现。Validator 在 Check 前调用。
+//
+// 拆出来的理由：ruleSet 的函数签名是纯函数（value, args, data）→ bool，
+// 而 unique 需要「连哪个库、查哪张表」。用接口而不是给所有规则都加 context 参数，
+// 是为了让 90% 的规则保持零依赖。
+type Registrar interface {
+	// SetDB 注入数据库连接（可能为 nil，表示未配置）。
+	SetDB(conn db.Conn)
+}
+
+// UseDB 给验证器注入数据库连接，启用 unique 规则。
+//
+//	v := validate.New(rules).UseDB(conn)
+//	// 或从 Context：c.Validate() 已自动注入
+//
+// 未注入时 unique 规则会返回明确的错误，而不是静默通过——
+// 「去重检查被悄悄跳过」比直接报错危险得多。
+func (v *Validator) UseDB(conn db.Conn) *Validator {
+	v.db = conn
+	return v
+}
+
+// Extend 注册自定义规则（对应 ThinkPHP 的 Validate::extend）。
+//
+//	validate.Extend("phone", func(v any, _ []string, _ map[string]any) bool {
+//	    return regexp.MustCompile(`^1[3-9]\d{9}$`).MatchString(fmt.Sprint(v))
+//	})
+//
+// 注册是全局的，应在 main / init 里完成。重复注册同名规则会覆盖。
+func Extend(name string, fn ruleFunc) {
+	extMu.Lock()
+	defer extMu.Unlock()
+	customRules[name] = fn
+}
+
+// ExtendMessage 为自定义规则设置默认提示语。
+func ExtendMessage(name, msg string) {
+	extMu.Lock()
+	defer extMu.Unlock()
+	customMessages[name] = msg
+}
+
+var (
+	extMu          sync.RWMutex
+	customRules    = map[string]ruleFunc{}
+	customMessages = map[string]string{}
+)
+
+// lookupRule 按优先级查找规则：自定义 → 内置。
+func lookupRule(name string) (ruleFunc, bool) {
+	extMu.RLock()
+	fn, ok := customRules[name]
+	extMu.RUnlock()
+	if ok {
+		return fn, true
+	}
+	fn, ok = ruleSet[name]
+	return fn, ok
+}
+
+// lookupMessage 查找默认提示语，同样自定义优先。
+func lookupMessage(name string) (string, bool) {
+	extMu.RLock()
+	msg, ok := customMessages[name]
+	extMu.RUnlock()
+	if ok {
+		return msg, true
+	}
+	msg, ok = defaultMessages[name]
+	return msg, ok
+}
+
+// ── unique：查库去重 ───────────────────────────────────────────────────
+
+// checkUnique 实现 unique 规则。
+//
+// TP 语法：unique:table,field,except,exceptField
+//
+//	unique:user,email               email 在 user 表唯一
+//	unique:user,email,3             ... 且排除 id=3（编辑场景）
+//	unique:user,email,3,id          同上，显式指定排除字段
+//
+// 与 TP 的差异：TP 未指定 field 时用当前字段名，这里保持一致。
+func (v *Validator) checkUnique(field string, value any, args []string, data map[string]any) error {
+	if len(args) == 0 || args[0] == "" {
+		return fmt.Errorf("validate: unique 规则需要表名（unique:table,field）")
+	}
+	if v.db == nil {
+		return fmt.Errorf("validate: unique 规则未注入数据库连接，请调用 UseDB() 或通过 c.Validate()")
+	}
+
+	table := args[0]
+	column := field
+	if len(args) > 1 && args[1] != "" {
+		column = args[1]
+	}
+
+	q := db.Table(v.db, table).Where(column, value)
+
+	// 排除自身：编辑时不把自己当成重复
+	if len(args) > 2 && args[2] != "" {
+		excludeField := "id"
+		if len(args) > 3 && args[3] != "" {
+			excludeField = args[3]
+		}
+		q = q.Where(excludeField, "<>", args[2])
+	}
+
+	n, err := q.Count()
+	if err != nil {
+		return fmt.Errorf("validate: unique 查询失败: %w", err)
+	}
+	if n > 0 {
+		return &ValidationError{
+			Field:   field,
+			Rule:    "unique",
+			Message: v.message(field, "unique", args),
+		}
+	}
+	return nil
+}

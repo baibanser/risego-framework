@@ -73,13 +73,43 @@ func (c *Compiler) closeTag(name string) {
 	c.stack = c.stack[:len(c.stack)-1]
 	c.popScope()
 	c.emit("{{end}}")
+	if top.extraEnd {
+		c.emit("{{end}}")
+	}
+}
+
+// volistKnownAttrs 是 {volist} 认识的属性。不在表里的属性直接报错——
+// ThinkPHP 有 offset/length/mod/empty 这些属性，静默忽略会让模板
+// 「看起来正常、数据却不对」，是最难查的一类问题。
+var volistKnownAttrs = map[string]bool{
+	"name": true, "id": true, "key": true,
+	"offset": true, "length": true, "mod": true, "empty": true,
 }
 
 // tagVolist 编译 {volist name="list" id="vo" key="i"}。
+//
+// 支持 ThinkPHP 的可选属性：
+//
+//	offset="1"     跳过前 N 条（从 0 计）
+//	length="5"     最多取 N 条
+//	empty="暂无"   列表为空时输出的内容（代替整个循环体）
+//
+// mod 属性（每 N 条做点别的）语义与 empty 强耦合，实际项目极少使用，
+// 这里显式报错而不是静默忽略。
 func (c *Compiler) tagVolist(attrs map[string]string) {
 	name := attrs["name"]
 	if name == "" {
 		c.fail("{volist} 缺少 name 属性")
+		return
+	}
+	for k := range attrs {
+		if !volistKnownAttrs[strings.ToLower(k)] {
+			c.fail("{volist} 不支持属性 %q（支持 name/id/key/offset/length/empty）", k)
+			return
+		}
+	}
+	if attrs["mod"] != "" {
+		c.fail("{volist} 的 mod 属性未支持（需与 empty 配合，语义复杂）；请用 {if} 判断 $key")
 		return
 	}
 
@@ -92,14 +122,42 @@ func (c *Compiler) tagVolist(attrs map[string]string) {
 		key = "i"
 	}
 
-	c.emit("{{range $__idx, $" + id + " := " + c.valueExpr(name) + "}}")
+	src := wrapExpr(c.valueExpr(name))
+	offset := attrOr(attrs, "offset", "")
+	length := attrOr(attrs, "length", "")
+	emptyText := attrs["empty"]
+
+	hasOffset := offset != "" && offset != "0"
+	hasLength := length != ""
+
+	// offset / length 编译成切片：html/template 的 range 只认可迭代值，
+	// 没有 skip/take，所以在进入 range 之前先裁剪。
+	// slice 的第三参数越界会 panic，交给 funcs.go 里的 slice 函数做 clamp。
+	switch {
+	case hasOffset && hasLength:
+		src = fmt.Sprintf("slice %s %s (add %s %s)",
+			src, c.numberExpr(offset), c.numberExpr(offset), c.numberExpr(length))
+	case hasLength:
+		src = fmt.Sprintf("slice %s 0 %s", src, c.numberExpr(length))
+	case hasOffset:
+		src = fmt.Sprintf("slice %s %s (len %s)", src, c.numberExpr(offset), src)
+	}
+
+	// empty：先判空，再进循环
+	if emptyText != "" {
+		c.emit("{{if is_empty " + wrapExpr(src) + "}}")
+		c.emit(emptyText)
+		c.emit("{{else}}")
+	}
+
+	c.emit("{{range $__idx, $" + id + " := " + wrapExpr(src) + "}}")
 	// ThinkPHP 的 volist 序号从 1 开始
 	c.emit("{{$" + key + " := add1 $__idx}}")
 
 	c.pushScope()
 	c.bind(id, "$"+id)
 	c.bind(key, "$"+key)
-	c.stack = append(c.stack, frame{name: "volist"})
+	c.stack = append(c.stack, frame{name: "volist", extraEnd: emptyText != ""})
 }
 
 // tagFor 编译 {for start="1" end="10" name="i" step="1"}。

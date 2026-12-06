@@ -14,9 +14,12 @@
 package validate
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/baibanser/risego-framework/db"
 )
 
 // Rules 是「字段 → 规则」表。规则可以是 "a|b:c" 字符串，也可以是 []string。
@@ -28,6 +31,9 @@ type Validator struct {
 	messages map[string]string
 	labels   map[string]string
 	scenes   map[string][]string
+
+	// db 用于 unique 规则；未注入时该规则会明确报错。
+	db db.Conn
 }
 
 // New 创建验证器。
@@ -92,12 +98,22 @@ func (v *Validator) Check(data map[string]any, scene ...string) error {
 		for _, item := range toRuleList(raw) {
 			name, args := splitRule(item)
 
-			// 非 require 的规则在值为空时跳过（与 TP 一致）
-			if name != "require" && name != "accepted" && isEmpty(value) {
+			// 非 require 的规则在值为空时跳过（与 TP 一致）。
+			// 例外：requireIf / requireWith 本身就是「空值判定」，
+			// 如果在空值时被跳过，它们永远不会生效。
+			if !keepsEmptyValue(name) && isEmpty(value) {
 				continue
 			}
 
-			fn, ok := ruleSet[name]
+			// unique 需要查库，不走纯函数表
+			if name == "unique" {
+				if err := v.checkUnique(field, value, args, data); err != nil {
+					return err
+				}
+				continue
+			}
+
+			fn, ok := lookupRule(name)
 			if !ok {
 				return &ValidationError{
 					Field:   field,
@@ -131,10 +147,24 @@ func (v *Validator) CheckAll(data map[string]any, scene ...string) []*Validation
 
 		for _, item := range toRuleList(raw) {
 			name, args := splitRule(item)
-			if name != "require" && name != "accepted" && isEmpty(value) {
+			if !keepsEmptyValue(name) && isEmpty(value) {
 				continue
 			}
-			fn, ok := ruleSet[name]
+			if name == "unique" {
+				if err := v.checkUnique(field, value, args, data); err != nil {
+					var ve *ValidationError
+					if errors.As(err, &ve) {
+						out = append(out, ve)
+					} else {
+						// 配置/依赖错误（未注入 DB 等）必须冒泡，不能被当成校验失败吞掉
+						out = append(out, &ValidationError{
+							Field: field, Rule: "unique", Message: err.Error(),
+						})
+					}
+				}
+				continue
+			}
+			fn, ok := lookupRule(name)
 			if !ok {
 				continue
 			}
@@ -148,6 +178,18 @@ func (v *Validator) CheckAll(data map[string]any, scene ...string) []*Validation
 		}
 	}
 	return out
+}
+
+// keepsEmptyValue 判断该规则在值为空时仍需执行。
+//
+// 大部分规则（max、email…）在空值时应跳过——「没填就不用校验格式」；
+// 但这几条规则本身就是为了处理空值，跳过等于失效。
+func keepsEmptyValue(rule string) bool {
+	switch rule {
+	case "require", "accepted", "requireIf", "requireWith":
+		return true
+	}
+	return false
 }
 
 func (v *Validator) fields(scene ...string) []string {
@@ -173,7 +215,7 @@ func (v *Validator) message(field, rule string, args []string) string {
 	if m, ok := v.messages[rule]; ok {
 		return expand(m, v.label(field), args)
 	}
-	if m, ok := defaultMessages[rule]; ok {
+	if m, ok := lookupMessage(rule); ok {
 		return expand(m, v.label(field), args)
 	}
 	return expand("{field}格式不正确", v.label(field), args)

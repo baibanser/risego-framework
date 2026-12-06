@@ -19,6 +19,9 @@ type Compiler struct {
 
 type frame struct {
 	name string
+	// extraEnd 表示这个标签除了自身的一个 {{end}} 之外，
+	// 还需要额外补一个——{volist empty="..."} 会多包一层 {{if}}。
+	extraEnd bool
 }
 
 // Compile 编译模板源码。
@@ -407,9 +410,18 @@ func (c *Compiler) argExpr(raw string) string {
 //
 //	$user.name  → get . "user.name"     （根数据）
 //	$vo.name    → get $vo "name"        （循环变量）
+//
+// 路径不合法时返回 "" 并记录编译错误——**绝不静默生成一个取值必然为空的表达式**。
+// 早期的实现把不认识的路径原样塞进 get，导致 `{$a + $b}`、`{$x ? 'y' : 'z'}`、
+// `{$Think.get.id}` 全部编译成功但渲染为空，是最难排查的一类缺陷。
 func (c *Compiler) valueExpr(path string) string {
 	path = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(path), "$"))
 	if path == "" {
+		return `""`
+	}
+
+	if reason := invalidPathReason(path); reason != "" {
+		c.fail("变量表达式 %q %s（模板语法不支持，应为 $a.b 形式）", path, reason)
 		return `""`
 	}
 
@@ -429,6 +441,44 @@ func (c *Compiler) valueExpr(path string) string {
 
 	return fmt.Sprintf("get . %q", path)
 }
+
+// invalidPathReason 检查变量路径是否合法，不合法时返回原因。
+//
+// 合法的路径只有「标识符 + 点 + 标识符」这一段序列：
+//
+//	user  /  user.name  /  list.0.title
+//
+// 其余一律拒绝，因为它们要么是 TP 里有效的表达式（三元、算术），要么是
+// 本引擎不支持的系统变量（$Think / $Request），继续往下传只会得到空输出。
+func invalidPathReason(path string) string {
+	if strings.ContainsAny(path, " \t\r\n") {
+		return "含空格，可能是未支持的表达式（三元 / 算术 / 字符串拼接）"
+	}
+	// 注意：连字符 '-' 不在拒绝列表里——`{$data.user-name}` 是合法的字段名，
+	// 而减法 `{$a-$b}` 会被下面的「路径段非法字符」检查拦住（因为 '-' 后面跟 $）。
+	if i := strings.IndexAny(path, "?*+/%&|!=<>(),'\":;[]{}$@#~^`\\"); i >= 0 {
+		return fmt.Sprintf("含未支持的字符 %q，可能是未支持的运算符", path[i])
+	}
+	for _, seg := range strings.Split(path, ".") {
+		if seg == "" {
+			return "含空路径段（连续的 . 或结尾的 .）"
+		}
+		for _, r := range seg {
+			if !isAlphaRune(r) && !isDigit(r) && r != '_' && r != '-' {
+				return fmt.Sprintf("含非法字符 %q", r)
+			}
+		}
+	}
+	switch strings.ToLower(strings.Split(path, ".")[0]) {
+	case "think", "request", "server", "env", "session", "cookie":
+		// $Think.get.id / $Request.param.id 这类系统变量需要访问请求上下文，
+		// 而这里只有根数据；继续编译只会取到空值。
+		return fmt.Sprintf("是系统变量（$%s.*），本引擎不支持；请在控制器里取好再 Assign", strings.Split(path, ".")[0])
+	}
+	return ""
+}
+
+func isDigit(r rune) bool { return r >= '0' && r <= '9' }
 
 func (c *Compiler) lookup(name string) (string, bool) {
 	for i := len(c.scopes) - 1; i >= 0; i-- {
@@ -540,4 +590,13 @@ func splitPipe(s string) []string {
 	}
 	out = append(out, cur.String())
 	return out
+}
+
+// isAlphaRune 判断是否为 ASCII 字母。
+//
+// 变量名只允许 ASCII：TP 模板里的字段名来自 PHP 数组键与对象属性，
+// 放开 Unicode 会让「看起来像标识符」的字符（全角字母等）混进来，
+// 反而制造难以察觉的拼写错误。
+func isAlphaRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
 }

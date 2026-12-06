@@ -5,10 +5,39 @@
 
 ## [Unreleased]
 
-### 计划中
+### 新增
 
-- M6：模板自定义标签注册
-- M8：文档站、基准对比报告
+- **数据层补齐 ThinkPHP 完整查询能力**：`Join/LeftJoin/RightJoin/FullJoin`、`Alias`、
+  多表 `Field`、`Distinct/Lock/Page/Union/UnionAll/When`、
+  `WhereLike/WhereNotLike/WhereILike/WhereNotIn/WhereNotBetween/WhereExists/WhereNotExists`、
+  `Group/Having/HavingRaw`、`Sum/Min/Max/Avg`、`Column/Chunk/SetInc/SetDec/InsertAll`。
+  ORM 层同步暴露，`Model[T]` 上可直接链式调用
+- **`c.Success` / `c.Error` / `c.Result`**：ThinkPHP 风格的跳转响应。
+  AJAX 请求返回 `{code,msg,data,url,wait}`，页面请求渲染跳转页
+- **`c.Validate`**：直接用合并后的请求参数校验，自动注入数据库连接供 `unique` 使用
+- **`lang` 包**：YAML 语言包、点语法 key、`{name}` 与 `:name` 两种占位符、
+  `Accept-Language` 协商、当前语言 → 回退语言 → key 三级降级
+- **`event` 包**：`Listen/Fire`、优先级、`Once`、`name.*` 通配、`Cancel`；
+  `app_begin` 已挂接请求链路（监听器出错则不执行 handler）
+- **验证规则补齐 12 条**：`unique`（查库去重，支持排除自身）、
+  `chs/chsAlpha/chsAlphaNum/chsDash`、`after/before/expire`、
+  `different`、`requireIf/requireWith`、`file/fileExt/fileMime/fileSize`
+- **`validate.Extend` / `ExtendMessage`**：注册自定义规则，无需改框架代码
+
+### 修复
+
+- **模板不再静默输出空**：`{$a ? b : c}`、`{$a + $b}`、`{$Think.get.id}`、
+  `{$user['name']}` 这类不支持的表达式此前会编译成功但渲染为空，现在编译期明确报错
+- **`volist` 的 `offset` / `length` / `empty` 属性生效**（此前被静默忽略）；
+  `mod` 属性显式拒绝而非当没写；未知属性直接报错
+- `requireIf` / `requireWith` 此前永远不会触发（空值被主流程提前跳过）
+- 方言层：`COUNT(*) as cnt` 这类函数别名此前漏加引号；
+  子查询里的纯数字字面量（`SELECT 1`）被误当列名引用
+
+### 已知限制
+
+- 模板自定义标签库、`{assign}`、`{php}` 仍未支持（有意）
+- `lang` 未做模块级语言包覆盖（TP 的 `app/<module>/lang` 分层）
 
 ## [0.1.0] - 2026-12-06
 

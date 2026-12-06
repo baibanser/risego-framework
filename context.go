@@ -15,8 +15,10 @@ import (
 	"github.com/baibanser/risego-framework/cache"
 	"github.com/baibanser/risego-framework/config"
 	"github.com/baibanser/risego-framework/db/pgx"
+	"github.com/baibanser/risego-framework/event"
 	"github.com/baibanser/risego-framework/http/binding"
 	"github.com/baibanser/risego-framework/http/upload"
+	"github.com/baibanser/risego-framework/lang"
 	"github.com/baibanser/risego-framework/log"
 	"github.com/baibanser/risego-framework/session"
 	"github.com/baibanser/risego-framework/validate"
@@ -166,6 +168,38 @@ func (c *Context) Session() *session.Session {
 
 	c.session = s
 	return s
+}
+
+// Lang 返回多语言翻译器，并按 Accept-Language 自动选语言。
+//
+// 语言协商只影响本次调用返回的翻译器视图，不改动应用级默认值——
+// 多请求并发时修改全局语言会让不同请求互相串语言。
+func (c *Context) Lang() *lang.Translator {
+	if c.app == nil {
+		return lang.Default()
+	}
+	tr := c.app.Lang()
+	if al := c.GetHeader("Accept-Language"); al != "" {
+		if picked := tr.Negotiate(al); picked != tr.Locale() {
+			return tr.Clone(picked)
+		}
+	}
+	return tr
+}
+
+// T 是 Lang().Get 的简写，控制器里最常用。
+//
+//	c.T("user.welcome", map[string]any{"name": "张三"})
+func (c *Context) T(key string, vars ...map[string]any) string {
+	return c.Lang().Get(key, vars...)
+}
+
+// Events 返回事件总线（对应 ThinkPHP 的 Hook::listen）。
+func (c *Context) Events() *event.Bus {
+	if c.app == nil {
+		return event.New()
+	}
+	return c.app.Events()
 }
 
 // Config 是 c.App().Config() 的快捷方式。
@@ -385,8 +419,15 @@ func (c *Context) Redirect(url string, code ...int) *Response { return Redirect(
 //	}
 //
 // 也可通过第二个参数指定场景名。
+//
+// unique 规则需要查库，这里会自动注入当前应用的数据库连接；
+// 应用未配置数据库时该规则会返回明确错误，而不是静默通过。
 func (c *Context) Validate(rules validate.Rules, scene ...string) error {
-	return validate.New(rules).Check(c.All(), scene...)
+	v := validate.New(rules)
+	if conn, err := c.DB(); err == nil && conn != nil {
+		v.UseDB(conn)
+	}
+	return v.Check(c.All(), scene...)
 }
 
 // Abort 标记「响应已由我写出」，让框架停止后续处理。

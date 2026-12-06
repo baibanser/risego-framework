@@ -253,9 +253,9 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 变量输出 | `{$var}` / `{$a.b.0}` | 同 | ✅ |
 | 过滤器链 | `{$v\|default='x'\|raw}` | 同 | ✅ |
 | 函数调用 | `{:func()}` | 同 | ✅ |
-| 三元 / 算术 | `{$a ? b : c}` / `{$a+$b}` | — | ❌ **静默输出空** |
-| 系统变量 | `{$Think.get.id}` | — | ❌ **静默输出空** |
-| `volist` | 含 `offset/length/mod/empty` | 基础支持；4 个属性缺失 | ⚠️ |
+| 三元 / 算术 | `{$a ? b : c}` / `{$a+$b}` | 不支持的表达式显式报错（不再静默输出空） | ❌ 未支持但会报错 |
+| 系统变量 | `{$Think.get.id}` | 显式报错，提示在控制器里取值 | ❌ 未支持但会报错 |
+| `volist` | 含 `offset/length/mod/empty` | offset/length/empty 已实现；mod 显式拒绝 | ✅ |
 | `foreach` | 同 | 同 | ✅ |
 | `if/elseif/else` | 同 | 同（中缀表达式解析器） | ✅ |
 | `switch/case/default` | 同 | 同 | ✅ |
@@ -286,7 +286,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 场景 `Scene` | ✅ |
 | 自定义消息 `Message` | ✅ |
 | 字段别名 `Label` | ✅ |
-| 自定义规则 `Extend` | ❌ |
+| 自定义规则 `Extend` / `ExtendMessage` | ✅ |
 | 批量校验 `CheckAll` | ✅ |
 | 结构体 tag 轨道 | ❌ |
 
@@ -294,7 +294,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 
 | 已实现 | 缺失 |
 |---|---|
-| require, number, integer, float, boolean, email, mobile, array, accepted, date, dateFormat, url, ip, json, string, alpha, alphaNum, alphaDash, in, notIn, between, length, max, min, gt, egt, lt, elt, eq, regex, confirm, yes, false | **unique**（查库）、**chs/chsAlpha/chsAlphaNum/chsDash**（中文）、**activeUrl**、**after/before/expire**（日期）、**file/fileExt/fileSize/fileMime**（上传）、**token**、**different**、**requireIf/requireWith**、**method**、**allowIp/denyIp** |
+| require, number, integer, float, boolean, email, mobile, array, accepted, date, dateFormat, url, ip, json, string, alpha, alphaNum, alphaDash, in, notIn, between, length, max, min, gt, egt, lt, elt, eq, regex, confirm, yes, false, **unique**（查库）、**chs/chsAlpha/chsAlphaNum/chsDash**、**after/before/expire**、**different**、**requireIf/requireWith**、**file/fileExt/fileMime/fileSize** | **activeUrl**、**token**、**method**、**allowIp/denyIp** |
 
 ---
 
@@ -310,8 +310,8 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | cookie | `Forever/Delete/签名加密` | ❌ |
 | upload | `Ext/Open/Save` | ⚠️ |
 | upload | `Validate(size/ext/mime)` / `HashName` | ❌ |
-| lang | 整个多语言子系统 | ❌ |
-| event | 事件总线（全局 Hook） | ❌ |
+| lang | YAML 语言包、点语法、`{name}`/`:name` 占位符、Accept-Language 协商、回退链 | ✅ |
+| event | `Listen/Fire`、优先级、Once、通配、Cancel；app_begin 已挂接请求链路 | ✅ |
 | event | 模型事件（10 钩子） | ✅ |
 | paginate | JSON + HTML、窗口分页条 | ✅ |
 | log | 分级、按日分文件、JSON、`With` | ✅ |
@@ -348,9 +348,9 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | ORM 模型 | ~90% | `scope`、`search`、`Collection` |
 | 路由 | ~75% | 多模块解析、伪静态、`url_convert` |
 | 请求/响应 | ~85% | `token`、请求缓存、Download |
-| 模板 | ~75% | 三元/算术/`$Think` 静默错误、5 个标签 |
-| 验证器 | ~70% | `unique`、中文、日期、文件类 |
-| 横切 | ~65% | `lang`、`event`、`Flash`、upload 校验 |
+| 模板 | ~80% | 5 个标签（in/present/defined/assign/url）；不支持的表达式已改为报错 |
+| 验证器 | ~92% | `activeUrl`、`token`、`method`、IP 白名单 |
+| 横切 | ~80% | `Flash`、cookie 签名、upload 安全校验 |
 | CLI | ~70% | 4 个 make 命令、clear、version |
 
-> 本表最后更新：2026-12-06（P0 批次完成后）
+> 本表最后更新：2026-12-06（P0 + P1 批次完成后）

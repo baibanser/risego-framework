@@ -20,7 +20,9 @@ import (
 	"github.com/baibanser/risego-framework/config"
 	"github.com/baibanser/risego-framework/container"
 	"github.com/baibanser/risego-framework/db/pgx"
+	"github.com/baibanser/risego-framework/event"
 	"github.com/baibanser/risego-framework/internal/radix"
+	"github.com/baibanser/risego-framework/lang"
 	"github.com/baibanser/risego-framework/log"
 	"github.com/baibanser/risego-framework/session"
 	"github.com/baibanser/risego-framework/view/thinktpl"
@@ -63,6 +65,12 @@ type App struct {
 
 	viewOnce sync.Once
 	viewEng  *thinktpl.Engine
+
+	langOnce sync.Once
+	langs    *lang.Translator
+
+	evOnce sync.Once
+	events *event.Bus
 }
 
 // New 创建一个应用实例。
@@ -182,6 +190,44 @@ func (a *App) Sessions() *session.Manager {
 	return a.sessions
 }
 
+// Lang 返回多语言翻译器（对应 ThinkPHP 的 Lang 门面）。
+//
+// 语言包从 config 的 `lang.dir` 目录加载（默认 `lang`），
+// 目录不存在时不报错——很多项目只有中文，不建 lang 目录完全正常。
+func (a *App) Lang() *lang.Translator {
+	a.langOnce.Do(func() {
+		if a.langs == nil {
+			a.langs = lang.New()
+			dir := a.Config().String("lang.dir", "lang")
+			if st, err := os.Stat(dir); err == nil && st.IsDir() {
+				_ = a.langs.LoadDir(dir)
+			}
+			locale := a.Config().String("lang.default", "zh-cn")
+			a.langs.SetLocale(locale).SetFallback(locale)
+		}
+	})
+	return a.langs
+}
+
+// Events 返回事件总线（对应 ThinkPHP 的 Hook）。
+func (a *App) Events() *event.Bus {
+	a.evOnce.Do(func() {
+		if a.events == nil {
+			a.events = event.New()
+		}
+	})
+	return a.events
+}
+
+// hasEvents 判断是否注册过任何事件监听器。
+//
+// 请求链路上的事件触发每次都做一次「有没有监听器」检查，
+// 零监听器时完全跳过 Fire，不给常见路径增加成本。
+func (a *App) hasEvents() bool {
+	ev := a.events
+	return ev != nil && len(ev.Names()) > 0
+}
+
 // DB 返回数据库连接（首次调用时按配置建立连接池）。
 //
 // 延迟连接：Boot 不碰数据库，服务能在数据库短暂不可用时完成启动，
@@ -262,6 +308,17 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	c.SetRouteVars(vars)
+
+	// app_begin：路由已匹配，请求参数可用。监听器出错时走统一错误处理，
+	// 不再执行 handler——与 ThinkPHP 的 Hook::listen('app_begin') 行为一致。
+	// 只有注册过监听器时才 Fire，避免每次请求都做一次 map 查找。
+	if a.hasEvents() {
+		if err := a.Events().Fire(event.AppBegin, event.WithData("context", c), event.WithData("path", r.URL.Path)); err != nil {
+			a.commitSession(c)
+			a.errs.Render(c, err)
+			return
+		}
+	}
 
 	out, err := a.invoke(c, h)
 
