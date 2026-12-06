@@ -119,6 +119,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `insert($data)` | `.Insert(data)` | L0 | ✅ |
 | `insertGetId` | `.InsertGetID(data, "id")` → `RETURNING` | L0 | ✅ |
 | `insertAll($dataList)` | `.InsertAll([]map[string]any{...})` | L0 | ✅ |
+| `insert($data, true)`（replace） | `.Replace(data, pk)`：MySQL 原生 REPLACE INTO；PG 翻译为 ON CONFLICT DO UPDATE SET col=EXCLUDED.col（未提供列保留旧值，与 MySQL 差异见注释） | L1 | ✅ |
 | `update($data)` | `.Update(data)` | L0 | ✅ |
 | `delete()` | `.Delete()` | L0 | ✅ |
 | `setField($f, $v)` | `.Update(map...)` | L1 | ✅ |
@@ -347,7 +348,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 
 | 域 | 覆盖率 | 关键缺口 |
 |---|---|---|
-| 查询构造器 | ~96% | `replace` 插入 |
+| 查询构造器 | ~97% | — |
 | ORM 模型 | ~99% | 事件钩子细节 |
 | 路由 | ~99% | — |
 | 请求/响应 | ~96% | — |
@@ -356,4 +357,4 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 横切 | ~99% | — |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-07（第七批次：控制器绑定 Bind；第八批次：Cursor 流式迭代、路由别名 Alias）
+> 本表最后更新：2026-12-07（第八批次：Cursor、Alias；第九批次：Replace 插入。查询构造器与路由域关键缺口清零，剩自定义标签库）

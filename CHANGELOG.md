@@ -42,6 +42,10 @@
 - **路由别名** `app.Alias(alias, target)`：别名上的一切请求按目标匹配，
   支持参数段（`/articles/:id` → `/posts/:id`，捕获值代入）与链式别名；
   对默认路由与域名路由都生效；成环启动期 panic
+- **Replace 插入**（TP `insert($data, true)`）：MySQL 原生 REPLACE INTO；
+  PG 翻译为 `ON CONFLICT (pk) DO UPDATE SET col=EXCLUDED.col`（未提供的
+  列保留旧值——与 MySQL 整行删除重插的语义差异写进了文档）；冲突列
+  取 OnConflict 声明或 pk 参数，都没有时退化为普通 INSERT
 - **CSRF 表单令牌**（TP `token`/`checkToken`）：`http/csrf` 包三件套——
   `csrf.Middleware()` 全站防护（非幂等请求统一校验，失败 403 短路，
   支持 `X-CSRF-Token` 请求头供 Ajax/JSON）；验证器 `token` 规则
