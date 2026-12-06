@@ -143,79 +143,90 @@ func (c *Container) ResolveContext(ctx context.Context, name string) (any, bool)
 		}
 	}
 
-	c.mu.RLock()
-	if v, ok := c.instances[name]; ok {
+	for {
+		c.mu.RLock()
+		if v, ok := c.instances[name]; ok {
+			c.mu.RUnlock()
+			return v, true
+		}
+		s, hasFactory := c.slots[name]
 		c.mu.RUnlock()
+
+		if !hasFactory {
+			return nil, false
+		}
+
+		// s.mu 把「有人在解析吗」与「认领」放进同一临界区，不留竞态窗口。
+		s.mu.Lock()
+		if s.ready != nil {
+			// 别人正在解析：等它完成，然后回到循环顶部重查 instances。
+			done := s.ready
+			s.mu.Unlock()
+			<-done
+			continue
+		}
+
+		// ready == nil 有两种可能：还没人认领，或上一个完成者刚把
+		// ready 清空。后者 instances 已写好——必须先重查一次，否则会把
+		// 「刚完成」误判成「没人做过」而再执行一次工厂。这正是并发下
+		// 工厂跑两次的根因（窗口只有几条指令，快机器上难复现）。
+		c.mu.RLock()
+		cached, cachedOk := c.instances[name]
+		c.mu.RUnlock()
+		if cachedOk {
+			s.mu.Unlock()
+			return cached, true
+		}
+
+		// 真正的首次解析：认领，其余等待者将等本 goroutine 放行。
+		// 循环依赖已在函数开头拦掉，所以这里的等待一定有结果。
+		done := make(chan struct{})
+		s.ready = done
+		s.mu.Unlock()
+
+		// 工厂执行、结果缓存、放行等待者三件事的顺序很关键：
+		// 必须「先把实例写进 instances，再 close(done)」。反过来的话，
+		// 等待者被唤醒后重查 instances 读到空，会自己认领再执行一次工厂。
+		//
+		// 用一次性 cleanup 保证 panic 路径也能放行等待者，否则它们永久阻塞。
+		var releaseOnce sync.Once
+		release := func() {
+			releaseOnce.Do(func() {
+				s.mu.Lock()
+				s.ready = nil
+				s.mu.Unlock()
+				close(done)
+			})
+		}
+		defer release()
+
+		subCtx := withChain(ctx, name)
+
+		var v any
+		if s.factoryCtx != nil {
+			out, err := s.factoryCtx(subCtx, c)
+			if err != nil {
+				panic(fmt.Sprintf("container: factory for %q failed: %v", name, err))
+			}
+			v = out
+		} else {
+			v = s.factory(c)
+		}
+
+		if v != nil {
+			c.mu.Lock()
+			c.instances[name] = v
+			c.mu.Unlock()
+		}
+
+		// 先写缓存，再放行
+		release()
+
+		if v == nil {
+			return nil, false
+		}
 		return v, true
 	}
-	s, hasFactory := c.slots[name]
-	c.mu.RUnlock()
-
-	if !hasFactory {
-		return nil, false
-	}
-
-	// 正在别处解析：等它完成（拿到同一实例），不再执行一次工厂。
-	// 循环依赖已在上面拦掉，所以这里的等待一定有结果。
-	s.mu.Lock()
-	if s.ready != nil {
-		done := s.ready
-		s.mu.Unlock()
-		<-done
-
-		c.mu.RLock()
-		v, ok := c.instances[name]
-		c.mu.RUnlock()
-		return v, ok
-	}
-
-	done := make(chan struct{})
-	s.ready = done
-	s.mu.Unlock()
-
-	// 工厂执行、结果缓存、放行等待者三件事的顺序很关键：
-	// 必须「先把实例写进 instances，再 close(done)」。
-	// 反过来的话，等待者被唤醒时会读到空，于是自己又执行一次工厂
-	// ——这正是并发下工厂跑两次的原因。
-	//
-	// 用一次性 cleanup 保证 panic 路径也能放行等待者，否则它们永久阻塞。
-	var releaseOnce sync.Once
-	release := func() {
-		releaseOnce.Do(func() {
-			s.mu.Lock()
-			s.ready = nil
-			s.mu.Unlock()
-			close(done)
-		})
-	}
-	defer release()
-
-	subCtx := withChain(ctx, name)
-
-	var v any
-	if s.factoryCtx != nil {
-		out, err := s.factoryCtx(subCtx, c)
-		if err != nil {
-			panic(fmt.Sprintf("container: factory for %q failed: %v", name, err))
-		}
-		v = out
-	} else {
-		v = s.factory(c)
-	}
-
-	if v != nil {
-		c.mu.Lock()
-		c.instances[name] = v
-		c.mu.Unlock()
-	}
-
-	// 先写缓存，再放行
-	release()
-
-	if v == nil {
-		return nil, false
-	}
-	return v, true
 }
 
 // ResolveWithChain 在给定 ctx 的链上继续解析 name。
