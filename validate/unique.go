@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/baibanser/risego-framework/db"
+	"github.com/baibanser/risego-framework/internal/token"
 )
 
 // 本文件承担三件事：
@@ -86,6 +87,49 @@ func lookupMessage(name string) (string, bool) {
 	}
 	msg, ok = defaultMessages[name]
 	return msg, ok
+}
+
+// UseToken 给验证器注入 CSRF 令牌的期望值，启用 token 规则。
+//
+//	v := validate.New(rules).UseToken(csrf.Token(c))
+//	// 或从 Context：c.Validate() 检测到数据里有 __token__ 字段时自动注入
+//
+// 未注入时 token 规则返回明确错误，而不是静默通过——与 UseDB 同理，
+// 「CSRF 校验被悄悄跳过」比直接报错危险得多。
+func (v *Validator) UseToken(expected string) *Validator {
+	v.token = expected
+	return v
+}
+
+// checkToken 实现 token 规则（TP 的 checkToken）。
+//
+// 与 csrf.Middleware 的分工：中间件是全站兜底（漏一处不防护），
+// 验证器规则用于 TP 式的按表单校验（不用中间件时的主防线）。
+// 两者比较的都是同一个会话令牌，令牌在会话内稳定，连用不冲突。
+//
+// 校验通过后不自动轮换：轮换会让「先验证器后中间件」或并开多
+// 标签页的场景拿到失效基准；需要轮换（登录等）在 handler 里显式
+// 调 csrf.Refresh。
+func (v *Validator) checkToken(field string, value any) error {
+	if v.token == "" {
+		return fmt.Errorf("validate: token 规则未注入期望令牌，请调用 UseToken() 或通过 c.Validate()")
+	}
+
+	got := ""
+	if s, ok := value.(string); ok {
+		got = s
+	} else if value != nil {
+		got = fmt.Sprint(value)
+	}
+
+	if !token.Equal(v.token, got) {
+		return &ValidationError{
+			Field:   field,
+			Rule:    "token",
+			Message: v.message(field, "token", nil),
+		}
+	}
+	return nil
 }
 
 // ── unique：查库去重 ───────────────────────────────────────────────────

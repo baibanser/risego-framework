@@ -27,6 +27,14 @@
   按命名路由生成地址，变量/字面量参数混合，未用参数自动拼查询串；
   Boot 时自动绑定 `app.URL`，独立使用 thinktpl 可 `SetURLBuilder` 注入；
   缺 name / 变量路由名在编译期报错，未知路由渲染为空链接
+- **CSRF 表单令牌**（TP `token`/`checkToken`）：`http/csrf` 包三件套——
+  `csrf.Middleware()` 全站防护（非幂等请求统一校验，失败 403 短路，
+  支持 `X-CSRF-Token` 请求头供 Ajax/JSON）；验证器 `token` 规则
+  （`c.Validate` 检测到 `__token__` 字段自动注入会话基准值）；模板
+  `{token}` 标签输出隐藏域（`c.View` 自动注入令牌）。令牌在会话内
+  稳定（Django 式），刻意不同于 TP 5.1 的每次重建——后者会让多标签页
+  互相踢令牌；身份变化点（登录、改密码）显式调 `csrf.Refresh` 轮换。
+  原语（crypto/rand 生成 + 常量时间比较）在 `internal/token` 共用
 
 ### 修复
 

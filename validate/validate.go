@@ -34,6 +34,9 @@ type Validator struct {
 
 	// db 用于 unique 规则；未注入时该规则会明确报错。
 	db db.Conn
+
+	// token 是 CSRF 令牌的期望值，用于 token 规则；未注入时该规则会明确报错。
+	token string
 }
 
 // New 创建验证器。
@@ -105,9 +108,15 @@ func (v *Validator) Check(data map[string]any, scene ...string) error {
 				continue
 			}
 
-			// unique 需要查库，不走纯函数表
+			// unique 需要查库，token 需要会话基准值，都不走纯函数表
 			if name == "unique" {
 				if err := v.checkUnique(field, value, args, data); err != nil {
+					return err
+				}
+				continue
+			}
+			if name == "token" {
+				if err := v.checkToken(field, value); err != nil {
 					return err
 				}
 				continue
@@ -164,6 +173,19 @@ func (v *Validator) CheckAll(data map[string]any, scene ...string) []*Validation
 				}
 				continue
 			}
+			if name == "token" {
+				if err := v.checkToken(field, value); err != nil {
+					var ve *ValidationError
+					if errors.As(err, &ve) {
+						out = append(out, ve)
+					} else {
+						out = append(out, &ValidationError{
+							Field: field, Rule: "token", Message: err.Error(),
+						})
+					}
+				}
+				continue
+			}
 			fn, ok := lookupRule(name)
 			if !ok {
 				continue
@@ -186,7 +208,9 @@ func (v *Validator) CheckAll(data map[string]any, scene ...string) []*Validation
 // 但这几条规则本身就是为了处理空值，跳过等于失效。
 func keepsEmptyValue(rule string) bool {
 	switch rule {
-	case "require", "accepted", "requireIf", "requireWith":
+	case "require", "accepted", "requireIf", "requireWith",
+		// 空令牌必须判负而不是跳过——「没带令牌」就是 CSRF 失败本身
+		"token":
 		return true
 	}
 	return false

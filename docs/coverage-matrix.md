@@ -241,7 +241,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `redirect()` | 同名 | `c.Redirect(url, code)` | ✅ |
 | `fetch/assign` | 同名 | `c.View(name, data)`（无 assign，直接传） | ⚠️ |
 | `validate()` | 同名 | `c.Validate(rules, scene)` | ✅ |
-| 表单令牌 `token/checkToken` | 同名 | — | ❌ |
+| 表单令牌 `token/checkToken` | 同名 | `csrf.Middleware()` 全站防护（失败 403）；验证器 `token` 规则 + `c.Validate` 自动接线；`{token}` 模板标签 + `c.View` 自动注入令牌；`csrf.Refresh` 显式轮换。令牌会话内稳定（Django 式，TP 5.1 每次重建会互踢多标签页，刻意不同） | ✅ |
 | 请求缓存 `cache(ttl)` | 同名 | `reqcache.Middleware(store, ttl)`：GET/HEAD 响应缓存，`X-Rise-Cache` 头标记命中（值 HIT） | ✅ |
 | JSON/Text/HTML/Download | 同名 | `rise.JSON/Text/HTML/Download` | ✅ |
 
@@ -295,7 +295,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 
 | 已实现 | 缺失 |
 |---|---|
-| require, number, integer, float, boolean, email, mobile, array, accepted, date, dateFormat, url, ip, json, string, alpha, alphaNum, alphaDash, in, notIn, between, length, max, min, gt, egt, lt, elt, eq, regex, confirm, yes, false, **unique**（查库）、**chs/chsAlpha/chsAlphaNum/chsDash**、**after/before/expire**、**different**、**requireIf/requireWith**、**file/fileExt/fileMime/fileSize**、**method**（HTTP 方法白名单）、**activeUrl**（DNS 解析）、**allowIp/denyIp**（CIDR 网段） | **activeUrl 之外的 token** |
+| require, number, integer, float, boolean, email, mobile, array, accepted, date, dateFormat, url, ip, json, string, alpha, alphaNum, alphaDash, in, notIn, between, length, max, min, gt, egt, lt, elt, eq, regex, confirm, yes, false, **unique**（查库）、**chs/chsAlpha/chsAlphaNum/chsDash**、**after/before/expire**、**different**、**requireIf/requireWith**、**file/fileExt/fileMime/fileSize**、**method**（HTTP 方法白名单）、**activeUrl**（DNS 解析）、**allowIp/denyIp**（CIDR 网段）、**token**（CSRF 令牌，`UseToken`/`c.Validate` 注入基准值） | — |
 
 ---
 
@@ -350,10 +350,10 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 查询构造器 | ~95% | `WhereXor`、`replace` 插入 |
 | ORM 模型 | ~99% | 事件钩子细节 |
 | 路由 | ~97% | 路由绑定 `bind`、路由别名 |
-| 请求/响应 | ~92% | `token` |
-| 模板 | ~95% | `assign`（数据应在控制器准备）、自定义标签库 |
-| 验证器 | ~96% | `token` |
+| 请求/响应 | ~96% | — |
+| 模板 | ~96% | `assign`（数据应在控制器准备）、自定义标签库 |
+| 验证器 | ~98% | — |
 | 横切 | ~99% | pprof |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（v0.2.1 后第三批次：cache Tag 标签失效、模板 url 标签）
+> 本表最后更新：2026-12-06（v0.2.1 后第四批次：CSRF 表单令牌——中间件/验证器规则/模板标签/视图注入）

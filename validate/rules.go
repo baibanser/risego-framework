@@ -136,6 +136,8 @@ var defaultMessages = map[string]string{
 	"denyIp":    "{field}在被禁止的 IP 范围内",
 
 	"unique": "{field}已存在",
+
+	"token": "{field}无效或已过期，请刷新页面重试",
 }
 
 var (

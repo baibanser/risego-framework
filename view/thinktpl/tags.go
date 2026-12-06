@@ -20,7 +20,7 @@ var knownTags = map[string]bool{
 	"include": true, "literal": true,
 	"switch": true, "case": true, "default": true,
 	"block": true, "extend": true, "for": true,
-	"url": true,
+	"url": true, "token": true,
 }
 
 // openTag 处理开始标签。body 是原始内容（未 trim），未知标签需原样写回。
@@ -64,6 +64,8 @@ func (c *Compiler) openTag(body string) {
 		c.tagFor(attrs)
 	case "url":
 		c.tagURL(body)
+	case "token":
+		c.tagToken(attrs)
 	case "block", "extend":
 		c.fail("标签 {%s} 尚未支持", name)
 	default:
@@ -424,6 +426,29 @@ func (c *Compiler) tagURL(body string) {
 	}
 
 	c.emit("{{url " + strings.Join(args, " ") + "}}")
+}
+
+// tagToken 实现 {token} 标签：输出 CSRF 隐藏域（对应 TP 的 {token}）。
+//
+//	{token}
+//	→ <input type="hidden" name="__token__" value="a1b2...">
+//
+// 令牌值从模板数据顶层键 __token__ 取——由 c.View 自动注入
+// （csrf.Token(c)），handler 不需要手动传。数据里没有这个键时
+// 整个输入框都不输出，而不是渲染一个空 value 的输入框：
+// 空令牌提交必被拒，与其让用户提交失败，不如让「忘了过 csrf
+// 中间件 / 用了裸 Render」的问题在页面上一眼可见。
+func (c *Compiler) tagToken(attrs map[string]string) {
+	if len(attrs) > 0 {
+		c.fail("{token} 不接受属性（字段名固定为 __token__，与 csrf 包一致）")
+		return
+	}
+
+	// 令牌取自数据顶层键：Go 模板里 {{.__token__}} 对 map 数据
+	// 按 key "__token__" 取值（裸 {{__token__}} 会被当成函数名，
+	// 解析直接报错）。html/template 会对 value 做属性转义，
+	// 令牌是 hex 串，转义后原样不变。
+	c.emit(`{{if .__token__}}<input type="hidden" name="__token__" value="{{.__token__}}">{{end}}`)
 }
 
 // parseTag 拆出标签名与属性。

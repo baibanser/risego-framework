@@ -18,6 +18,7 @@ import (
 	"github.com/baibanser/risego-framework/event"
 	"github.com/baibanser/risego-framework/http/binding"
 	"github.com/baibanser/risego-framework/http/upload"
+	"github.com/baibanser/risego-framework/internal/token"
 	"github.com/baibanser/risego-framework/lang"
 	"github.com/baibanser/risego-framework/log"
 	"github.com/baibanser/risego-framework/session"
@@ -122,11 +123,36 @@ func (c *Context) App() *App { return c.app }
 //	    c.View("index/index", data)
 //
 // 返回值已经是安全的 HTML，直接 return 即可，不会被再次转义。
+//
+// data 是 map[string]any 时自动注入 __token__（CSRF 令牌，供 {token}
+// 标签输出）：令牌不存在则生成——这是 TP 的语义（token() 按需生成），
+// 也是「忘了挂 csrf 中间件」的显式信号缺失时的兜底：验证器 token
+// 规则只依赖会话令牌，不依赖中间件。
 func (c *Context) View(name string, data any) (template.HTML, error) {
 	if c.app == nil {
 		return "", fmt.Errorf("rise: context is not bound to an application")
 	}
+	if m, ok := data.(map[string]any); ok && c.Request != nil {
+		m[token.FieldName] = c.sessionToken()
+	}
 	return c.app.View().Render(name, data)
+}
+
+// sessionToken 取（或惰性生成）当前会话的 CSRF 令牌。
+//
+// 与 http/csrf.Token 的逻辑一致但独立实现——csrf 包 import 根包，
+// 根包不能反向 import 它，原语在 internal/token 里共享。
+func (c *Context) sessionToken() string {
+	s := c.Session()
+	if s == nil {
+		return ""
+	}
+	if tok, ok := s.Get(token.FieldName).(string); ok && tok != "" {
+		return tok
+	}
+	tok := token.Generate()
+	s.Set(token.FieldName, tok)
+	return tok
 }
 
 // Cache 返回缓存驱动。
@@ -437,6 +463,12 @@ func (c *Context) Validate(rules validate.Rules, scene ...string) error {
 	v := validate.New(rules)
 	if conn, err := c.DB(); err == nil && conn != nil {
 		v.UseDB(conn)
+	}
+	// 数据里带了 CSRF 字段就自动注入会话令牌作为校验基准——
+	// 与 UseDB 的自动注入同理：让 token 规则开箱即用，而不是
+	// 要求每个控制器手动 UseToken。
+	if _, has := c.All()[token.FieldName]; has {
+		v.UseToken(c.sessionToken())
 	}
 	return v.Check(c.All(), scene...)
 }
