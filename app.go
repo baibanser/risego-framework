@@ -69,6 +69,11 @@ type App struct {
 	urlPolOnce sync.Once
 	urlPol     urlPolicy
 
+	domOnce sync.Once
+	domMu   sync.Mutex
+	domains map[string]*domainGroup
+	domRoot string
+
 	langOnce sync.Once
 	langs    *lang.Translator
 
@@ -305,6 +310,34 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 域名路由优先于路径：命中某个域名组时，只在该组里找路由。
+	// 命令式地「不回退」是刻意的——域名路由的语义就是「这个域名提供这些接口」，
+	// 回退会让未注册的路径意外落到另一个域名的 handler 上。
+	if dg, pan, ok := a.matchDomain(r.Host); ok {
+		dh, dvars, dm := a.matchInDomain(dg, r.Method, reqPath)
+		if dm {
+			dvars = applyDomainVars(dvars, pan)
+			c.SetRouteVars(dvars)
+			a.serve(c, w, r, dh)
+			return
+		}
+		// 域名组内未命中：405 与 404 都按该组判定，不落回默认组
+		if allowed := a.allowedInDomain(dg, reqPath); len(allowed) > 0 {
+			resp := a.methodNotAllowed(r, allowed)
+			_ = resp.WriteTo(w)
+			return
+		}
+		c.SetRouteVars(applyDomainVars(nil, pan))
+		dh = a.miss
+		if dh == nil {
+			dh = func(c *Context) (any, error) {
+				return nil, Abort(http.StatusNotFound, "route not found: "+c.URL.Path)
+			}
+		}
+		a.serve(c, w, r, dh)
+		return
+	}
+
 	hv, vars, matched := a.tree.Match(r.Method, reqPath)
 	h, _ := hv.(Handler)
 
@@ -329,7 +362,15 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	c.SetRouteVars(vars)
+	a.serve(c, w, r, h)
+}
 
+// serve 执行已确定的 handler 并写出响应。
+//
+// 从 ServeHTTP 抽出来是因为有两条进入路径：域名组内匹配与默认组匹配。
+// 两者的「执行 + 会话提交 + 错误渲染」逻辑必须完全一致，
+// 复制一份迟早会漏改其中一处（比如忘了 commitSession）。
+func (a *App) serve(c *Context, w http.ResponseWriter, r *http.Request, h Handler) {
 	// app_begin：路由已匹配，请求参数可用。监听器出错时走统一错误处理，
 	// 不再执行 handler——与 ThinkPHP 的 Hook::listen('app_begin') 行为一致。
 	// 只有注册过监听器时才 Fire，避免每次请求都做一次 map 查找。

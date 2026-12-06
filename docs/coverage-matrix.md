@@ -210,7 +210,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 命名 + 反查 | `->name()` / `url()` | `.Name()` / `app.URL()` | ✅ |
 | 变量规则 | `:name` / `[:name]` | 同 | ✅ |
 | 405 / OPTIONS | 自动 | 同 | ✅ |
-| 域名路由 | `Route::domain` | — | ❌ |
+| 域名路由 | `Route::domain` | `Domain(name, fn)`：精确 / `*.example.com` 泛子域 / `*` 兜底；`PanDomain()`、`DomainSuffix()` | ✅ |
 | 路由绑定 `bind` | 同名 | — | ❌ |
 | 注解路由 | `@route` | 代码生成 `route:gen` | 🔵 ADR-17 |
 | 路由缓存 | `route_check_cache` | — | 🔵 P4 平台能力替代 |
@@ -346,11 +346,11 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 |---|---|---|
 | 查询构造器 | ~90% | `withSum` 系、`OnConflict`、`WhereXor` |
 | ORM 模型 | ~90% | `scope`、`search`、`Collection` |
-| 路由 | ~90% | 域名路由、路由绑定 `bind` |
+| 路由 | ~95% | 路由绑定 `bind`、路由别名 |
 | 请求/响应 | ~85% | `token`、请求缓存、Download |
 | 模板 | ~80% | 5 个标签（in/present/defined/assign/url）；不支持的表达式已改为报错 |
 | 验证器 | ~92% | `activeUrl`、`token`、`method`、IP 白名单 |
 | 横切 | ~95% | Trace 面板、慢 SQL 告警 |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL 约定批次完成后）
+> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL 约定 + 域名路由批次完成后）

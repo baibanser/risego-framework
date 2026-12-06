@@ -89,6 +89,20 @@ func (c *Client) RequestWith(method, path string, headers map[string]string) *ht
 	return w
 }
 
+// RequestWithHost 发起指定 Host 的请求（域名路由测试用）。
+//
+// httptest.NewRequest 默认把 Host 设为 example.com，测域名路由时不够用。
+// host 可以带端口，用来验证「端口不影响域名匹配」。
+func (c *Client) RequestWithHost(method, host, path string) *httptest.ResponseRecorder {
+	c.t.Helper()
+
+	req := httptest.NewRequest(method, path, nil)
+	req.Host = host
+	w := httptest.NewRecorder()
+	c.app.ServeHTTP(w, req)
+	return w
+}
+
 // Get 发起 GET 请求。
 func (c *Client) Get(path string) *httptest.ResponseRecorder {
 	c.t.Helper()

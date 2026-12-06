@@ -33,6 +33,13 @@
 - `deny_module_list` 在路由匹配**之前**生效——即便显式注册了
   `/common/xxx` 也无法从 URL 访问（TP 里 common 本就不参与路由）
 
+#### 路由
+
+- **域名路由**（`app.Domain`）：同一进程按 Host 分发到不同路由表。
+  匹配优先级与 TP 一致：精确域名 → `*.example.com` 泛子域（只吃一层）
+  → `*` 兜底（`www` 除外）→ 完整 Host。支持 `PanDomain()` 读取通配部分、
+  `DomainSuffix()` 补全根域名、域名组中间件、`route:list` 展示
+
 #### 请求与响应
 
 - **`c.Success` / `c.Error` / `c.Result`**：ThinkPHP 风格的跳转响应。
