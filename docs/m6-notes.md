@@ -269,3 +269,108 @@ if !strings.Contains(body, `<ul class="pagination">`) { ... }
 ```
 
 这条教训通用：**验证渲染结果时，断言的是「渲染出来的结构」，不是「出现过某个词」**。关键词断言对转义、编码、截断全都免疫不了。
+
+---
+
+## 十一、switch 与 for（第三批）
+
+### 11.1 switch 为什么不能流式编译
+
+`if` 和 `volist` 可以逐标签输出 `{{if}}...{{end}}`，因为 Go 模板的结构和 TP 一致。
+`switch` 不行：
+
+```html
+{switch name="level"}
+{case value="1"}VIP{/case}
+{case value="2"}普通{/case}
+{default /}未知
+{/switch}
+```
+
+`html/template` 没有 `switch`，只能摊平成 `if / else if / else` 链：
+
+```
+{{if eq (str $level) "1"}}VIP{{else if eq (str $level) "2"}}普通{{else}}未知{{end}}
+```
+
+**生成 if 链之前必须知道所有 case**，所以不能边扫边输出——得先预读整块。
+`scan` 里对 `{switch}` 做特判：找到配对的 `{/switch}`，整块交给 `compileSwitch`，然后跳过扫描位置。
+
+### 11.2 三个坑
+
+**坑一：case 里嵌套 switch 会让 `{/case}` 提前命中**
+
+```html
+{case value="1"}
+  {switch name="b"}{case value="x"}1x{/case}{/switch}
+{/case}
+```
+
+外层 case 找 `{/case}` 时，第一个命中的是**内层 switch 的** `{/case}`，于是外层 case 被截断，
+剩下的 `{/switch}{/case}` 变成"多余的结束标签"。
+
+修法是 `findCaseEnd` 带深度计数：遇到 `{switch}` 计数 +1，`{/switch}` -1，
+只在深度为 0 时认 `{/case}`。
+
+**坑二：case 之间共享作用域会串变量**
+
+```html
+{case value="a"}{volist name="list" id="vo"}...{/volist}{/case}
+{case value="b"}{$vo}{/case}
+```
+
+如果两个 case 共用一个 Compiler 实例，`vo` 会从分支 a 泄漏到分支 b——
+分支 b 输出的是分支 a 的循环变量，而且**不报错**。
+
+修法：`compileInner` 给每个分支开一个子 Compiler，深拷贝 `scopes`。
+代价是每个分支多一次切片拷贝，可忽略。
+
+**坑三：比较必须宽松**
+
+`{case value="1"}` 里的 `"1"` 是字符串，而 `{$status}` 可能是 `int 1`。
+直接 `eq` 不相等，所以编译成 `eq (str $status) "1"`——两端都转字符串再比。
+这与 TP 的 `==` 松散比较行为一致。
+
+### 11.3 for 用 seq 生成序列
+
+```html
+{for start="1" end="4" name="i"}{$i}{/for}   →  123
+{for start="0" end="10" step="3" name="i"}    →  0,3,6,9
+{for start="3" end="0" step="-1" name="i"}    →  321
+{for start="1" end="3" comparison="elt"}      →  123（包含末尾）
+```
+
+`html/template` 的 `range` 只能遍历现成的集合，所以编译成：
+
+```
+{{range $i := (seq 1 4 1 "lt")}}
+```
+
+`seq` 是注册进模板的函数，返回 `[]int64`。**迭代次数上限 10000**——
+模板里把 `end` 写成 `100000000` 时，如果不设上限，渲染会卡住整个请求。
+
+`comparison` 支持 `lt` / `elt` / `gt` / `egt`（对应 TP 的四种）。
+传了别的不静默兜底，直接报错——循环次数不对是最难查的一类问题。
+
+### 11.4 已支持的模板语法（完整）
+
+```
+{$var}  {$a.b}  {$list.0.name}          变量、嵌套、索引
+{$var|default='x'}  {$var|raw}          过滤器、链式
+{:date('Y-m-d', $t)}                    函数调用
+
+{volist name="list" id="vo" key="i"}    $i 从 1 开始
+{foreach $list as $k=>$v}
+{if condition="$a gt 1 and $b eq 'x'"}  {elseif /}  {else/}  {/if}
+{eq name="x" value="1"}                 比较标签（eq/neq/gt/lt/egt/elt）
+{empty name="list"}  {notempty name="list"}
+{switch name="x"}{case value="1"}..{/case}{default /}..{/switch}
+{for start="1" end="10" step="2" name="i"}
+{include file="public/header" /}
+{extend name="layout/base" /}  {block name="content"}..{/block}
+{literal}..{/literal}                   原样输出
+{// 注释}
+```
+
+未支持：`{php}`（模板里执行任意代码是安全隐患）、`{assign}`（数据应在控制器准备）、
+自定义标签注册。

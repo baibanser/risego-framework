@@ -7,7 +7,7 @@
 
 ### 计划中
 
-- M6：模板的 `{switch}` / `{for}` 标签、自定义标签注册
+- M6：模板自定义标签注册
 - M7：`console` 自定义命令注册
 - M8：文档站、基准对比报告
 
@@ -55,7 +55,8 @@
 
 - `view/thinktpl`：ThinkPHP 语法编译成 `html/template`
 - 支持变量/嵌套/索引、过滤器链、函数调用、`volist`、`foreach`、`if`/`elseif`/`else`、
-  比较标签、`empty`、`include`、`literal`、注释、`extend`/`block` 布局继承
+  比较标签、`empty`、**`switch`/`case`/`default`**、**`for`**、`include`、`literal`、注释、
+  `extend`/`block` 布局继承
 - 默认 HTML 转义（与 TP 相反），`|raw` 显式关闭
 
 ### 工具
@@ -75,6 +76,6 @@
 - 查询范围（`scope`）、缓存标签、会话 flash、表单令牌未实现
 - `MorphTo` 有意不提供（Go 泛型无法在运行期切换类型，见 ADR-18）
 - MySQL 方言只经过 SQL 字符串测试，未在真实库验证
-- 模板的 `switch` / `for` / 自定义标签未实现（遇到会明确报错）
+- 模板的自定义标签注册未实现；`{php}` / `{assign}` 不支持（有意）
 
 [Unreleased]: https://github.com/baibanser/risego-framework/compare/v0.1.0...HEAD

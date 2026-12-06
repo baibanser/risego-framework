@@ -80,8 +80,223 @@ func (c *Compiler) scan(src string) {
 			continue
 		}
 
+		// {switch} 必须先知道所有 {case} 才能生成 if-else 链，
+		// 不能像 if/volist 那样流式处理。这里预读整块，跳过扫描位置。
+		if name, _ := parseTag(strings.TrimSpace(body)); strings.EqualFold(name, "switch") {
+			i = c.scanSwitch(src, i, body)
+			continue
+		}
+
 		c.handle(body)
 	}
+}
+
+// scanSwitch 处理 {switch}...{/switch}，返回整块之后的位置。
+func (c *Compiler) scanSwitch(src string, from int, body string) int {
+	_, attrs := parseTag(strings.TrimSpace(body))
+
+	inner, next, ok := extractBlock(src, from, "switch")
+	if !ok {
+		c.fail("{switch} 缺少对应的 {/switch}")
+		return len(src)
+	}
+
+	c.compileSwitch(attrs, inner)
+	return next
+}
+
+// extractBlock 从 from 开始找匹配的 {/name}，返回块内内容与块后偏移。
+// 同名标签支持嵌套（深度计数）。
+func extractBlock(src string, from int, name string) (inner string, next int, ok bool) {
+	depth := 1
+	i := from
+
+	for i < len(src) {
+		j := strings.IndexByte(src[i:], '{')
+		if j < 0 {
+			return "", len(src), false
+		}
+		i += j
+
+		end := strings.IndexByte(src[i:], '}')
+		if end < 0 {
+			return "", len(src), false
+		}
+
+		tag := splitTagName(strings.ToLower(strings.TrimSpace(src[i+1 : i+end])))
+		switch tag {
+		case name:
+			depth++
+		case "/" + name:
+			depth--
+			if depth == 0 {
+				return src[from:i], i + end + 1, true
+			}
+		}
+		i += end + 1
+	}
+	return "", len(src), false
+}
+
+// splitTagName 取标签名（去掉属性部分）。
+func splitTagName(s string) string {
+	if i := strings.IndexAny(s, " \t\r\n"); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// compileSwitch 把 {switch} 编译成 if / else if / else 链。
+//
+// html/template 没有 switch，只能摊平成分支。
+// 比较用 str 做宽松转换：{case value="1"} 要能匹配数字 1。
+func (c *Compiler) compileSwitch(attrs map[string]string, inner string) {
+	raw := strings.TrimSpace(attrs["name"])
+	if raw == "" {
+		c.fail("{switch} 缺少 name 属性")
+		return
+	}
+	subject := c.valueExpr(strings.TrimPrefix(raw, "$"))
+
+	type branch struct {
+		value string
+		body  string
+	}
+
+	var branches []branch
+	var def string
+	hasDefault := false
+
+	i := 0
+	for i < len(inner) {
+		j := strings.IndexByte(inner[i:], '{')
+		if j < 0 {
+			if strings.TrimSpace(inner[i:]) != "" && len(branches) == 0 {
+				c.fail("{switch} 里的内容必须包在 {case} 中")
+				return
+			}
+			break
+		}
+		i += j
+
+		end := strings.IndexByte(inner[i:], '}')
+		if end < 0 {
+			break
+		}
+
+		rawBody := inner[i+1 : i+end]
+		selfClose := strings.HasSuffix(strings.TrimSpace(rawBody), "/")
+		name, cattrs := parseTag(strings.TrimSpace(rawBody))
+		after := i + end + 1
+
+		switch strings.ToLower(name) {
+		case "case":
+			if selfClose {
+				branches = append(branches, branch{value: cattrs["value"]})
+				i = after
+				continue
+			}
+
+			endIdx := findCaseEnd(inner, after)
+			if endIdx < 0 {
+				c.fail("{case} 缺少 {/case}")
+				return
+			}
+			branches = append(branches, branch{
+				value: cattrs["value"],
+				body:  inner[after:endIdx],
+			})
+			i = endIdx + len("{/case}")
+
+		case "default":
+			hasDefault = true
+			def = inner[after:]
+			i = len(inner)
+
+		default:
+			i = after
+		}
+	}
+
+	if len(branches) == 0 && !hasDefault {
+		return // 空 switch，什么也不输出
+	}
+
+	for i, b := range branches {
+		cond := fmt.Sprintf("eq (str %s) %q", wrapExpr(subject), b.value)
+		if i == 0 {
+			c.emit("{{if " + cond + "}}")
+		} else {
+			c.emit("{{else if " + cond + "}}")
+		}
+		c.compileInner(b.body)
+	}
+
+	if hasDefault {
+		if len(branches) == 0 {
+			c.emit("{{if true}}") // 只有 default：无条件输出
+		} else {
+			c.emit("{{else}}")
+		}
+		c.compileInner(def)
+	}
+	c.emit("{{end}}")
+}
+
+// findCaseEnd 找与当前 {case} 配对的 {/case}。
+//
+// 不能直接用 strings.Index：case 里可能嵌套 {switch}，而内层 switch 的
+// {/case} 会先被找到，导致外层 case 被提前截断。这里用深度计数跳过内层块。
+func findCaseEnd(inner string, from int) int {
+	depth := 0
+	i := from
+
+	for i < len(inner) {
+		j := strings.IndexByte(inner[i:], '{')
+		if j < 0 {
+			return -1
+		}
+		i += j
+
+		end := strings.IndexByte(inner[i:], '}')
+		if end < 0 {
+			return -1
+		}
+
+		tag := splitTagName(strings.ToLower(strings.TrimSpace(inner[i+1 : i+end])))
+		switch tag {
+		case "switch":
+			depth++
+		case "/switch":
+			if depth > 0 {
+				depth--
+			}
+		case "/case":
+			if depth == 0 {
+				return i
+			}
+		}
+		i += end + 1
+	}
+	return -1
+}
+
+// compileInner 在「子作用域」里编译一段片段，输出追加到当前缓冲区。
+//
+// 作用域必须复制而不是共享：{case} 里绑定的循环变量不该泄漏到兄弟分支。
+func (c *Compiler) compileInner(src string) {
+	sub := &Compiler{scopes: append([]map[string]string(nil), c.scopes...)}
+	sub.scan(src)
+
+	if sub.err != nil {
+		c.err = sub.err
+		return
+	}
+	if len(sub.stack) > 0 {
+		c.fail("标签 {%s} 未闭合", sub.stack[len(sub.stack)-1].name)
+		return
+	}
+	c.out.WriteString(sub.out.String())
 }
 
 // text 输出纯文本。html/template 的变量转义由引擎负责，文本无需处理。

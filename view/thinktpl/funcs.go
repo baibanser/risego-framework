@@ -35,6 +35,7 @@ func FuncMap() template.FuncMap {
 		"str":      strOf,
 		"num":      numOf,
 		"is_empty": isEmptyOf,
+		"seq":      seqOf,
 	}
 }
 
@@ -171,6 +172,96 @@ func numOf(v any) float64 {
 		var f float64
 		if _, err := fmt.Sscanf(strings.TrimSpace(x), "%f", &f); err == nil {
 			return f
+		}
+	}
+	return 0
+}
+
+// seqOf 生成 {for} 的迭代序列，对应 PHP 的
+//
+//	for ($i = $start; $i < $end; $i += $step)
+//
+// cmp 为比较方式：lt（默认，不含末尾）/ elt（含末尾）/ gt / egt。
+// 上限定在 10000 次，防止模板写错时（end 填了 100000000）把进程拖死。
+func seqOf(start, end, step any, cmp ...string) []int64 {
+	s, e, st := int64Of(start), int64Of(end), int64Of(step)
+	if st == 0 {
+		st = 1
+	}
+
+	mode := "lt"
+	if len(cmp) > 0 && cmp[0] != "" {
+		mode = strings.ToLower(cmp[0])
+	}
+
+	const maxIter = 10000
+	out := make([]int64, 0, 16)
+
+	push := func(v int64) bool {
+		out = append(out, v)
+		return len(out) < maxIter
+	}
+
+	switch {
+	case st > 0:
+		switch mode {
+		case "elt": // <=
+			for i := s; i <= e; i += st {
+				if !push(i) {
+					return out
+				}
+			}
+		default: // <
+			for i := s; i < e; i += st {
+				if !push(i) {
+					return out
+				}
+			}
+		}
+	case st < 0:
+		switch mode {
+		case "egt": // >=
+			for i := s; i >= e; i += st {
+				if !push(i) {
+					return out
+				}
+			}
+		default: // >
+			for i := s; i > e; i += st {
+				if !push(i) {
+					return out
+				}
+			}
+		}
+	}
+	return out
+}
+
+// int64Of 把模板里的值转成 int64（seq 的参数可能来自变量，类型不确定）。
+func int64Of(v any) int64 {
+	switch x := v.(type) {
+	case int:
+		return int64(x)
+	case int8:
+		return int64(x)
+	case int16:
+		return int64(x)
+	case int32:
+		return int64(x)
+	case int64:
+		return x
+	case uint:
+		return int64(x)
+	case uint64:
+		return int64(x)
+	case float32:
+		return int64(x)
+	case float64:
+		return int64(x)
+	case string:
+		var n int64
+		if _, err := fmt.Sscan(strings.TrimSpace(x), &n); err == nil {
+			return n
 		}
 	}
 	return 0

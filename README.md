@@ -218,7 +218,7 @@ func TestPing(t *testing.T) {
 | M3 | 数据层（pgx + 查询构造器 + 事务 + 真实 PG 验证） | ✅ 完成 |
 | M4 | ORM（关联、时间戳、软删除、获取器） | ✅ 完成（7 类关联 / 嵌套预载 / WithCount） |
 | M5 | 验证器 / 分页 / 上传 / Session / Cache | ✅ 完成 |
-| M6 | TP 模板语法引擎 | 🔄 进行中：变量/过滤器/volist/if/include/extend ✅ |
+| M6 | TP 模板语法引擎 | 🔄 核心语法齐备：变量/过滤器/volist/foreach/if/switch/for/include/extend ✅ |
 | M7 | 控制台 + 代码生成 | 🔄 进行中：new / run / route:list / make:controller / route:gen / **db:inspect** / make:model ✅ |
 
 ### M0 的关键结论（已影响设计）

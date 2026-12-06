@@ -595,9 +595,11 @@ return ctx.View("index/index", map[string]any{
 })
 ```
 
-已支持：变量（嵌套/索引）、过滤器链、函数调用、`volist`（序号从 1）、`foreach`、`if`/`elseif`/`else`（中缀条件）、`eq`/`neq`/`gt`/`lt`/`egt`/`elt`、`empty`/`notempty`、`include`、`literal`、注释、`extend`/`block` 布局继承。
+已支持：变量（嵌套/索引）、过滤器链、函数调用、`volist`（序号从 1）、`foreach`、
+`if`/`elseif`/`else`（中缀条件）、`eq`/`neq`/`gt`/`lt`/`egt`/`elt`、`empty`/`notempty`、
+**`switch`/`case`/`default`**、**`for`**、`include`、`literal`、注释、`extend`/`block` 布局继承。
 
-未支持：`switch`、`for`、`{php}`、`{assign}`、自定义标签。
+未支持：`{php}`（模板里执行任意代码是安全隐患）、`{assign}`（数据在控制器准备）、自定义标签注册。
 
 **唯一必改的地方：转义默认值反了。**
 
@@ -782,7 +784,7 @@ ctx.Log().Error("x")
 **第三步：模板**
 
 - [ ] **所有富文本输出加 `|raw`**（转义默认值反了）
-- [ ] `{switch}` / `{for}` / `{php}` 改写为 `if` / `volist` / 控制器逻辑
+- [ ] `{php}` 改写为控制器逻辑（`{switch}` / `{for}` 已直接支持，不用改）
 - [ ] 检查 CSS/JS 里的 `{...}` 不会被误解析（只认已知标签名，应该安全，但内联脚本要过一眼）
 
 **第四步：验证**

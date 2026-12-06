@@ -46,7 +46,9 @@ func (c *Compiler) openTag(body string) {
 		c.tagInclude(attrs)
 	case "switch", "case", "default":
 		c.fail("{switch} 尚未支持")
-	case "block", "extend", "for":
+	case "for":
+		c.tagFor(attrs)
+	case "block", "extend":
 		c.fail("标签 {%s} 尚未支持", name)
 	default:
 		c.fail("未知标签 {%s}", name)
@@ -98,6 +100,57 @@ func (c *Compiler) tagVolist(attrs map[string]string) {
 	c.bind(id, "$"+id)
 	c.bind(key, "$"+key)
 	c.stack = append(c.stack, frame{name: "volist"})
+}
+
+// tagFor 编译 {for start="1" end="10" name="i" step="1"}。
+//
+// 对应 PHP 的 for ($i = $start; $i < $end; $i += $step)。
+// html/template 没有 for，用 seq 生成序列再 range。
+func (c *Compiler) tagFor(attrs map[string]string) {
+	name := attrs["name"]
+	if name == "" {
+		name = "i"
+	}
+
+	start := c.numberExpr(attrOr(attrs, "start", "1"))
+	end := c.numberExpr(attrOr(attrs, "end", "0"))
+	step := c.numberExpr(attrOr(attrs, "step", "1"))
+
+	cmp := strings.ToLower(attrOr(attrs, "comparison", "lt"))
+	switch cmp {
+	case "lt", "elt", "gt", "egt":
+	default:
+		// 未知比较符不静默兜底，否则循环次数会莫名其妙
+		c.fail("{for} 的 comparison 只支持 lt/elt/gt/egt，收到 %q", cmp)
+		return
+	}
+
+	expr := fmt.Sprintf("seq %s %s %s %q", wrapExpr(start), wrapExpr(end), wrapExpr(step), cmp)
+
+	c.emit("{{range $" + name + " := (" + expr + ")}}")
+	c.pushScope()
+	c.bind(name, "$"+name)
+	c.stack = append(c.stack, frame{name: "for"})
+}
+
+// numberExpr 把属性值转成数值表达式：字面量原样，$var 走取值。
+func (c *Compiler) numberExpr(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "0"
+	}
+	if strings.HasPrefix(raw, "$") {
+		return c.valueExpr(raw)
+	}
+	return raw
+}
+
+// attrOr 取属性值，缺失时用默认值。
+func attrOr(attrs map[string]string, key, def string) string {
+	if v, ok := attrs[key]; ok && v != "" {
+		return v
+	}
+	return def
 }
 
 // tagForeach 编译 {foreach $list as $key=>$vo}。
