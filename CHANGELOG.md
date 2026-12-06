@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### 新增
 
 - **`rise.Download()` 文件下载响应**（TP `download()`）：RFC 6266/5987 编码，
@@ -381,5 +383,8 @@
 - MySQL 方言只经过 SQL 字符串测试，未在真实库验证
 - 模板的自定义标签注册未实现；`{php}` / `{assign}` 不支持（有意）
 
-[Unreleased]: https://github.com/baibanser/risego-framework/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/baibanser/risego-framework/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/baibanser/risego-framework/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/baibanser/risego-framework/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/baibanser/risego-framework/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/baibanser/risego-framework/releases/tag/v0.1.0
