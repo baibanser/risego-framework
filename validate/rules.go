@@ -71,6 +71,12 @@ var ruleSet = map[string]ruleFunc{
 	"fileExt":  ruleFileExt,
 	"fileMime": ruleFileMime,
 	"fileSize": ruleFileSize,
+
+	// 请求相关（value 由调用方传入，见各规则注释）
+	"method":    ruleMethod,
+	"activeUrl": ruleActiveURL,
+	"allowIp":   ruleAllowIP,
+	"denyIp":    ruleDenyIP,
 }
 
 // defaultMessages 是默认提示语，可用 Message() 覆盖。
@@ -124,6 +130,11 @@ var defaultMessages = map[string]string{
 	"fileMime": "{field}的文件类型不允许",
 	"fileSize": "{field}的文件大小超出限制",
 
+	"method":    "{field}的请求方式必须是 {arg}",
+	"activeUrl": "{field}不是可访问的有效域名",
+	"allowIp":   "{field}不在允许的 IP 范围内",
+	"denyIp":    "{field}在被禁止的 IP 范围内",
+
 	"unique": "{field}已存在",
 }
 
@@ -133,6 +144,7 @@ var (
 	reAlpha     = regexp.MustCompile(`^[a-zA-Z]+$`)
 	reAlphaNum  = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
 	reAlphaDash = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	reHostname  = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*$`)
 )
 
 // ── 规则实现 ────────────────────────────────────────────────────────
@@ -717,4 +729,86 @@ func mimeByExt(ext string) string {
 		return "text/csv"
 	}
 	return mime.TypeByExtension(strings.ToLower(ext))
+}
+
+// ── 请求相关规则 ────────────────────────────────────────────────────
+//
+// 与 TP 的差异：TP 的 method / allowIp / denyIp 校验的是「当前请求对象」，
+// 数据校验轨道里没有请求——语义改为校验字段值本身。典型用法是把
+// 请求方法或客户端 IP 放进待校验字段（如网关透传的 X-Forwarded-For）。
+
+// ruleMethod HTTP 方法白名单（大小写不敏感）：method:GET,POST
+//
+//	"method": data["_method"]   // 表单伪装请求方式
+func ruleMethod(v any, args []string, _ map[string]any) bool {
+	m := strings.ToUpper(strOf(v))
+	if m == "" || len(args) == 0 {
+		return false
+	}
+	for _, a := range args {
+		if strings.ToUpper(strings.TrimSpace(a)) == m {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleActiveUrl 域名必须能解析出 IP（DNS A/AAAA 记录）：activeUrl
+//
+// 值可以是裸域名，也可以是完整 URL（自动提取 host）。会发起真实 DNS
+// 查询，注意在内网/离线环境会校验失败——这正是 TP 的语义。
+// 主机名先过语法预校验再查 DNS：语法非法直接失败，不消耗网络请求。
+func ruleActiveURL(v any, _ []string, _ map[string]any) bool {
+	s := strOf(v)
+	if s == "" {
+		return false
+	}
+	host := s
+	if u, err := url.Parse(s); err == nil && u.Host != "" {
+		host = u.Hostname()
+	}
+	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if !reHostname.MatchString(host) {
+		return false
+	}
+	addrs, err := net.LookupHost(host)
+	return err == nil && len(addrs) > 0
+}
+
+// ipInList 判断 IP 是否命中 CIDR 网段或单个 IP 列表。
+func ipInList(ipStr string, args []string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	for _, a := range args {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if strings.Contains(a, "/") {
+			if _, n, err := net.ParseCIDR(a); err == nil && n.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if p := net.ParseIP(a); p != nil && p.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleAllowIP IP 白名单：allowIp:10.0.0.0/8,127.0.0.1
+func ruleAllowIP(v any, args []string, _ map[string]any) bool {
+	return ipInList(strOf(v), args)
+}
+
+// ruleDenyIP IP 黑名单：IP 不落在任何被禁网段内才通过。
+// 值不是合法 IP 时直接不通过（无法证明不在黑名单里）。
+func ruleDenyIP(v any, args []string, _ map[string]any) bool {
+	if net.ParseIP(strings.TrimSpace(strOf(v))) == nil {
+		return false
+	}
+	return !ipInList(strOf(v), args)
 }

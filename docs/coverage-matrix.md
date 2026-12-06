@@ -242,7 +242,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `validate()` | 同名 | `c.Validate(rules, scene)` | ✅ |
 | 表单令牌 `token/checkToken` | 同名 | — | ❌ |
 | 请求缓存 `cache(ttl)` | 同名 | — | ❌ |
-| JSON/Text/HTML/Download | 同名 | `rise.JSON/Text/HTML`；Download ❌ | ⚠️ |
+| JSON/Text/HTML/Download | 同名 | `rise.JSON/Text/HTML/Download` | ✅ |
 
 ---
 
@@ -269,12 +269,12 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `extend/block` | 同 | 同（编译期展开） | ✅ |
 | `literal` | 同 | 同 | ✅ |
 | 注释 | `{//}` `{/* */}` | 同 | ✅ |
+| 模板编译缓存 | 同 | 非 dev 模式编译一次长期缓存；dev 模式每请求重编译（热更新） | ✅ |
 | `assign` | 同 | — | 🔵 数据应在控制器准备 |
 | `load/import/css/js` | 同 | — | 🔵 用原生 `<link>` / `<script>` |
-| `url` | 同 | — | ❌ |
 | `php` | 同 | — | 🔵 安全隐患，ADR 明确不做 |
+| `url` | 同 | — | ❌ （反查用 `app.URL()`，可在控制器传入） |
 | 自定义标签库 | `taglib` | — | ❌ |
-| 模板编译缓存 | 同 | — | ❌ |
 
 ---
 
@@ -294,7 +294,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 
 | 已实现 | 缺失 |
 |---|---|
-| require, number, integer, float, boolean, email, mobile, array, accepted, date, dateFormat, url, ip, json, string, alpha, alphaNum, alphaDash, in, notIn, between, length, max, min, gt, egt, lt, elt, eq, regex, confirm, yes, false, **unique**（查库）、**chs/chsAlpha/chsAlphaNum/chsDash**、**after/before/expire**、**different**、**requireIf/requireWith**、**file/fileExt/fileMime/fileSize** | **activeUrl**、**token**、**method**、**allowIp/denyIp** |
+| require, number, integer, float, boolean, email, mobile, array, accepted, date, dateFormat, url, ip, json, string, alpha, alphaNum, alphaDash, in, notIn, between, length, max, min, gt, egt, lt, elt, eq, regex, confirm, yes, false, **unique**（查库）、**chs/chsAlpha/chsAlphaNum/chsDash**、**after/before/expire**、**different**、**requireIf/requireWith**、**file/fileExt/fileMime/fileSize**、**method**（HTTP 方法白名单）、**activeUrl**（DNS 解析）、**allowIp/denyIp**（CIDR 网段） | **activeUrl 之外的 token** |
 
 ---
 
@@ -303,7 +303,8 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 组件 | 能力 | 状态 |
 |---|---|---|
 | cache | memory/file/redis、`Get/Set/Delete/Has/Clear/Increment` | ✅ |
-| cache | `Tag` / `Remember` | ❌ |
+| cache | `Remember`（读缓存回源） | ✅ |
+| cache | `Tag`（标签批量失效） | ❌ |
 | session | memory/file/redis、`Get/Set/Delete/Clear/Destroy` | ✅ |
 | session | `Flash`/`GetFlash`/`AllFlash`/`Reflash`/`HasFlash` | ✅ |
 | cookie | `http/cookie`：签名（HMAC-SHA256）、`Value/Forever/Delete/Get`、常量时间比较 | ✅ |
@@ -315,9 +316,10 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | event | 模型事件（10 钩子） | ✅ |
 | paginate | JSON + HTML、窗口分页条 | ✅ |
 | log | 分级、按日分文件、JSON、`With` | ✅ |
-| log | 慢 SQL 告警 | ❌ |
+| log | 慢 SQL 告警（`db/instrument` Observer + `database.slow_threshold`） | ✅ |
 | exception | 调试错误页 | ✅ |
-| exception | Trace 面板 / pprof | ❌ |
+| exception | Trace 面板（开发期 HTML 浮层，`trace.Middleware`） | ✅ |
+| exception | pprof | ❌ |
 
 ---
 
@@ -347,10 +349,10 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 查询构造器 | ~95% | `WhereXor`、`replace` 插入 |
 | ORM 模型 | ~98% | 事件钩子细节、`globalScope` |
 | 路由 | ~97% | 路由绑定 `bind`、路由别名 |
-| 请求/响应 | ~85% | `token`、请求缓存、Download |
-| 模板 | ~92% | `assign`（数据应在控制器准备）、`url`（用命名路由）、自定义标签库 |
-| 验证器 | ~92% | `activeUrl`、`token`、`method`、IP 白名单 |
-| 横切 | ~99% | — |
+| 请求/响应 | ~90% | `token`、请求缓存 |
+| 模板 | ~93% | `assign`（数据应在控制器准备）、`url`（用命名路由）、自定义标签库 |
+| 验证器 | ~96% | `token` |
+| 横切 | ~99% | cache `Tag`、pprof |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL + 域名 + 聚合 + 范围 + upsert + 慢SQL + Trace + 模板标签批次完成后）
+> 本表最后更新：2026-12-06（v0.2.1 后批次：Download 响应、验证器 method/activeUrl/allowIp/denyIp；并修正 Remember/慢SQL/Trace/模板编译缓存四处过时状态）

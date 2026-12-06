@@ -2,9 +2,14 @@ package rise
 
 import (
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // 与 ThinkPHP 的 default_return_type 对应的内容类型常量。
@@ -107,6 +112,53 @@ func Redirect(url string, code ...int) *Response {
 // NoContent 构造 204 响应。
 func NoContent() *Response {
 	return &Response{Status: http.StatusNoContent, Header: http.Header{}}
+}
+
+// Download 构造文件下载响应（对应 TP 的 download()）。
+//
+//	name 可省略，默认用文件原名。中文文件名按 RFC 6266/5987 编码，
+//	主流浏览器都能正确保存。
+//
+//	return rise.Download("/tmp/report.csv", "对账单.csv")
+//
+// 文件读取失败时返回 404 文本响应（下载语义下没有更好的降级）。
+func Download(filePath string, name ...string) *Response {
+	body, err := os.ReadFile(filePath)
+	if err != nil {
+		return &Response{
+			Status:      http.StatusNotFound,
+			Header:      http.Header{},
+			Body:        []byte("文件不存在: " + filepath.Base(filePath)),
+			ContentType: TypeText,
+		}
+	}
+
+	filename := filepath.Base(filePath)
+	if len(name) > 0 && name[0] != "" {
+		filename = name[0]
+	}
+
+	r := &Response{Status: http.StatusOK, Header: http.Header{}, Body: body, ContentType: TypeBin}
+	r.SetHeader("Content-Disposition", contentDisposition(filename))
+	return r
+}
+
+// contentDisposition 生成 Content-Disposition 头。
+//
+// 文件名 ASCII 安全时直接放 filename；否则 filename 用固定兜底
+// "download"，真名放 filename*（RFC 5987 编码）——现代浏览器优先读
+// filename*，旧客户端拿到兜底名也不至于解析出坏的头部。
+func contentDisposition(name string) string {
+	ascii := strings.Map(func(r rune) rune {
+		if r < 0x20 || r > 0x7e || r == '"' || r == '\\' {
+			return -1
+		}
+		return r
+	}, name)
+	if ascii == name && ascii != "" {
+		return fmt.Sprintf("attachment; filename=%q", ascii)
+	}
+	return fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", "download", url.PathEscape(name))
 }
 
 // Negotiate 实现 ThinkPHP 的「返回什么就输出什么」。
