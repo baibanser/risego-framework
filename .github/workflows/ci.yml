@@ -84,8 +84,10 @@ jobs:
             echo "::warning::有集成测试被跳过，检查 PG / Redis 是否就绪"
           fi
 
-      - name: Bench（只确保能跑，不做比对）
-        run: go test -run=XXX -bench=. -benchtime=100x ./...
+      - name: Bench（只确保基准代码能跑）
+        # -benchtime=1x：日志里不留 ns/op 数字。样本太少时数字会偏高数倍，
+        # 留在 CI 日志里容易被当成性能回归。真实数据看 docs/benchmarks.md。
+        run: go test -run=XXX -bench=. -benchtime=1x ./... > /dev/null
 
   lint:
     name: Lint
