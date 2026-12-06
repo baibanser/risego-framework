@@ -73,20 +73,52 @@ jobs:
         run: go build ./...
 
       - name: Test (race)
-        run: go test -race ./...
+        # 与下一步一致地限制并行包数，避免多个包同时做 PG DDL 撞车
+        run: go test -race ./... -p 2
 
       - name: Test (no race, 显式确认集成测试没被跳过)
         run: |
           # 没有 pipefail 时，管道只返回 tee 的退出码，go test 失败会被吞掉
           set -o pipefail
-          go test ./... -v 2>&1 | tee /tmp/test.log
+          # -p 2：限制同时构建/运行测试的包数。
+          # 默认是 CPU 核数（GitHub runner 通常是 4），多个包同时连同一个
+          # PostgreSQL 容器做 DDL，容易撞上建库/建表的竞争；
+          # 限到 2 之后仍在 2 分钟内跑完，但稳定得多。
+          go test ./... -v -p 2 2>&1 | tee /tmp/test.log
+
           if grep -q "跳过.*集成测试\|SKIP.*redis" /tmp/test.log; then
             echo "::warning::有集成测试被跳过，检查 PG / Redis 是否就绪"
           fi
 
-      # 失败时把完整测试日志存成 artifact。
-      # 起因是某次 CI 只显示「Process completed with exit code 1」，
-      # 网页上的日志是 JS 拉取的，用工具抓不到，导致无法定位是哪个测试挂了。
+      # 失败时把失败的测试名逐条输出成 annotation。
+      #
+      # 起因：某次 CI 只显示「Process completed with exit code 1」，
+      # 网页日志是 JS 动态加载的，外部工具抓不到，无法定位是哪个测试挂了。
+      # 用 ::error:: 输出后，失败信息会直接出现在 PR / Actions 摘要页上。
+      - name: 输出失败详情
+        if: failure()
+        run: |
+          if [ ! -f /tmp/test.log ]; then
+            echo "::error::没有生成测试日志"
+            exit 0
+          fi
+
+          # 失败的测试名
+          grep -E "^\s*--- FAIL|^\s*--- SKIP" /tmp/test.log | head -40 | while read -r line; do
+            echo "::error::$line"
+          done
+
+          # panic / 数据竞争 / 超时的上下文
+          grep -nE "^(panic:|fatal error:|WARNING: DATA RACE|--- FAIL.*\(.*\))" /tmp/test.log \
+            | head -20 | while IFS=: read -r ln rest; do
+              echo "::error::line $ln: $rest"
+            done
+
+          # 每个包的最终结论，快速看出是哪个包炸了
+          grep -E "^(FAIL|ok)\s+github" /tmp/test.log | grep "^FAIL" | while read -r line; do
+            echo "::error::$line"
+          done
+
       - name: 上传测试日志（失败时）
         if: failure()
         uses: actions/upload-artifact@v4
