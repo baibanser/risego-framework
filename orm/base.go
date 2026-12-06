@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -33,6 +34,7 @@ var (
 type Base struct {
 	owner  any
 	conn   db.Conn
+	ctx    context.Context // 查询 ctx：加载/绑定时带入，Save/Delete 沿用（trace 面板依赖它识别请求）
 	exists bool
 	origin map[string]any // 加载时的字段快照，用于脏检查
 
@@ -333,7 +335,13 @@ func (b *Base) Trashed() bool {
 func tableOf(b *Base) *db.Query {
 	rv := reflect.ValueOf(b.owner).Elem()
 	mt := metaOf(rv.Type())
-	return db.Table(b.conn, mt.Table)
+	q := db.Table(b.conn, mt.Table)
+	// 沿用模型绑定时携带的请求 ctx——SQL 观测（trace 面板）按 ctx
+	// 找 Sink，用 Background 的查询不会出现在面板里。
+	if b.ctx != nil {
+		q = q.WithContext(b.ctx)
+	}
+	return q
 }
 
 // ── 内部辅助 ────────────────────────────────────────────────────────

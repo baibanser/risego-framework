@@ -392,13 +392,13 @@ func (m *Model[T]) Create(ptr *T) error {
 	mt := metaOf(rv.Type())
 
 	if mt.BaseIndex >= 0 {
-		bindBase(rv, mt, m.conn, false, nil)
+		bindBase(rv, mt, m.conn, false, nil, m.q.Context())
 		b, _ := rv.Field(mt.BaseIndex).Addr().Interface().(*Base)
 		return b.insert(rv, mt)
 	}
 
 	// 没有嵌入 Base 的模型也能插入，只是拿不到实例方法
-	return (&Base{owner: ptr, conn: m.conn}).insert(rv, mt)
+	return (&Base{owner: ptr, conn: m.conn, ctx: m.q.Context()}).insert(rv, mt)
 }
 
 // Find 返回第一条记录，不存在时返回 (nil, nil)，与 ThinkPHP 的 find() 一致。
@@ -734,7 +734,7 @@ func (m *Model[T]) decode(row map[string]any) (*T, error) {
 
 	// 快照必须取自「解码后的结构体字段」，而不是原始行：
 	// 原始行里是 int64，字段可能是 int，类型不一致会让脏检查误判为"每次都变了"。
-	bindBase(rv, mt, m.conn, true, snapshot(rv, mt))
+	bindBase(rv, mt, m.conn, true, snapshot(rv, mt), m.q.Context())
 	m.applyOutput(rv, mt)
 	return v, nil
 }
@@ -753,7 +753,7 @@ func (m *Model[T]) applyOutput(rv reflect.Value, mt *meta) {
 	b.Append(m.appended...)
 }
 
-func bindBase(rv reflect.Value, mt *meta, conn db.Conn, exists bool, origin map[string]any) {
+func bindBase(rv reflect.Value, mt *meta, conn db.Conn, exists bool, origin map[string]any, ctx context.Context) {
 	if mt.BaseIndex < 0 {
 		return
 	}
@@ -763,6 +763,7 @@ func bindBase(rv reflect.Value, mt *meta, conn db.Conn, exists bool, origin map[
 	}
 	b.owner = rv.Addr().Interface()
 	b.conn = conn
+	b.ctx = ctx
 	b.exists = exists
 	b.origin = origin
 }

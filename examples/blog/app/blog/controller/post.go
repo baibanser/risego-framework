@@ -47,7 +47,7 @@ func (c *Post) Index(ctx *rise.Context) (any, error) {
 	kw := ctx.Query("kw")
 	cur := ctx.InputInt("page", 1)
 
-	m := orm.Of[model.Post](conn)
+	m := orm.Of[model.Post](conn).WithContext(ctx.Context())
 	if kw != "" {
 		// 迁移对照：where('title', 'like', "%$kw%")
 		m = m.Where("title", "like", "%"+kw+"%")
@@ -97,7 +97,7 @@ func (c *Post) Show(ctx *rise.Context) (any, error) {
 	}
 
 	// Find 未命中返回 (nil, nil)，不是 error——对应 TP 的 find() 返回 null。
-	p, err := orm.Of[model.Post](conn).With("comments").Where("id", id).Find()
+	p, err := orm.Of[model.Post](conn).WithContext(ctx.Context()).With("comments").Where("id", id).Find()
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func (c *Post) Create(ctx *rise.Context) (any, error) {
 
 	p := &model.Post{Title: req.Title, Body: req.Body, Status: 1}
 	// 时间戳由框架按字段名自动填充；主键通过 RETURNING 回填。
-	if err := orm.Of[model.Post](conn).Create(p); err != nil {
+	if err := orm.Of[model.Post](conn).WithContext(ctx.Context()).Create(p); err != nil {
 		return nil, err
 	}
 
@@ -179,7 +179,7 @@ func (c *Post) Delete(ctx *rise.Context) (any, error) {
 		return nil, rise.Abort(503, "数据库不可用: "+err.Error())
 	}
 
-	p, err := orm.Of[model.Post](conn).Where("id", id).Find()
+	p, err := orm.Of[model.Post](conn).WithContext(ctx.Context()).Where("id", id).Find()
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func (c *Post) siteTotal(ctx *rise.Context) (int64, error) {
 		if err != nil {
 			return nil, err
 		}
-		return orm.Of[model.Post](conn).Count()
+		return orm.Of[model.Post](conn).WithContext(ctx.Context()).Count()
 	})
 	if err != nil {
 		return 0, err

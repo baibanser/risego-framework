@@ -112,6 +112,10 @@ func (q *Query) WithContext(ctx context.Context) *Query {
 	return n
 }
 
+// Context 返回查询绑定的 ctx；未设置时返回 nil。
+// 供 orm 把查询 ctx 传播到模型实例（Save/Delete 沿用加载时的 ctx）。
+func (q *Query) Context() context.Context { return q.ctx }
+
 // Table 设置表名。
 func (q *Query) Table(name string) *Query {
 	n := q.clone()

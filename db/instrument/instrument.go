@@ -63,6 +63,29 @@ type Observer struct {
 	opt Options
 }
 
+// Sink 是接收单条 SQL 事件的下游（例如 trace 面板的请求级收集器）。
+//
+// 通过 context 携带：谁想收 SQL，谁就把实现放进请求 ctx
+// （trace.Middleware 已经这么做）。instrument 不依赖任何具体功能包——
+// 依赖方向保持 db → 上层功能，而不是反过来。
+type Sink interface {
+	RecordSQL(sql string, d time.Duration, err error)
+}
+
+// sinkKey 是 Sink 在 context 里的键。私有类型保证只有 WithSink 能写入。
+type sinkKey struct{}
+
+// WithSink 把 SQL 事件接收方放进 ctx。
+func WithSink(ctx context.Context, s Sink) context.Context {
+	return context.WithValue(ctx, sinkKey{}, s)
+}
+
+// sinkFrom 取 ctx 里的 Sink；没有时返回 nil。
+func sinkFrom(ctx context.Context) Sink {
+	s, _ := ctx.Value(sinkKey{}).(Sink)
+	return s
+}
+
 // New 创建观测器。
 func New(opt Options) *Observer {
 	if opt.Logger == nil {
@@ -76,9 +99,15 @@ func New(opt Options) *Observer {
 
 // Observe 是钩子本体，签名与 pgx.Conn.SetObserver 一致。
 //
-// 优先级：失败 > 慢 SQL > 不记。
+// 优先级：转发给 ctx 里的 Sink（全量） > 失败记录 > 慢 SQL > 不记。
 // 失败一定要记——否则「为什么这个请求 500 了」只能靠猜。
 func (o *Observer) Observe(ctx context.Context, sql string, args []any, d time.Duration, err error) {
+	// Sink 是全量转发（trace 面板要看到每一条，不只慢的），且不受
+	// SlowThreshold=0 关闭慢日志的影响。
+	if s := sinkFrom(ctx); s != nil {
+		s.RecordSQL(sql, d, err)
+	}
+
 	kind := kindOf(sql)
 
 	if err != nil {
