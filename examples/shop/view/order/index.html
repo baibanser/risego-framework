@@ -1,0 +1,24 @@
+{extend name="layout/base" /}
+{block name="title"}我的订单{/block}
+
+{block name="content"}
+<h1>我的订单</h1>
+
+{notempty name="list"}
+<table>
+  <tr><th>单号</th><th>金额</th><th>状态</th><th>时间</th></tr>
+  {volist name="list" id="vo"}
+  <tr>
+    <td><a href="/order/{$vo.id}">#{$vo.id}</a></td>
+    <td class="price">¥{$vo.total}</td>
+    <td>{$vo.status_text}</td>
+    <td class="muted">{$vo.created_at|date='Y-m-d H:i'}</td>
+  </tr>
+  {/volist}
+</table>
+{else/}
+<p class="empty">还没有订单。</p>
+{/notempty}
+
+{$page.HTML}
+{/block}

@@ -1,0 +1,5 @@
+session:
+  driver: file               # memory | file | redis
+  dir: runtime/session
+  ttl: 2h
+  cookie: SHOP_SID

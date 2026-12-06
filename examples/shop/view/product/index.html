@@ -1,0 +1,33 @@
+{extend name="layout/base" /}
+{block name="title"}商品{/block}
+
+{block name="content"}
+<h1>商品</h1>
+
+<form class="search" method="get" action="/">
+  <input type="search" name="kw" value="{$kw}" placeholder="按名称搜索">
+  <button type="submit">搜索</button>
+</form>
+
+{notempty name="list"}
+<div class="cards">
+  {volist name="list" id="vo"}
+  <div class="card">
+    <h3><a href="/product/{$vo.id}">{$vo.name}</a></h3>
+    <div>
+      <span class="price">¥{$vo.price}</span>
+      {if condition="$vo.stock gt 0"}
+      <span class="stock-ok">· 库存 {$vo.stock}</span>
+      {else/}
+      <span class="stock-out">· 已售罄</span>
+      {/if}
+    </div>
+  </div>
+  {/volist}
+</div>
+{else/}
+<p class="empty">没有找到商品。</p>
+{/notempty}
+
+{$page.HTML}
+{/block}

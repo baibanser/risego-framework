@@ -1,0 +1,9 @@
+database:
+  host: 127.0.0.1
+  port: 5432
+  database: risego_test      # 可用 DATABASE_DATABASE 覆盖
+  username: root
+  password: root
+  pool:
+    max: 10
+    min: 1

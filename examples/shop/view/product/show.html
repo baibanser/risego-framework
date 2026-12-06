@@ -1,0 +1,23 @@
+{extend name="layout/base" /}
+{block name="title"}{$name}{/block}
+
+{block name="content"}
+<h1>{$name}</h1>
+<p class="muted">单价 ¥{$price} · 库存 {$stock}</p>
+
+{if condition="$stock gt 0"}
+<form class="stack" method="post" action="/order" style="max-width:320px;margin-top:24px">
+  <input type="hidden" name="product_id" value="{$id}">
+  <label>
+    数量
+    <input type="number" name="qty" value="1" min="1" max="{$stock}" required>
+  </label>
+  <button class="primary" type="submit">立即下单</button>
+</form>
+<p class="muted" style="margin-top:12px">下单会在事务里扣减库存，库存不足会被拒绝。</p>
+{else/}
+<div class="banner">该商品已售罄。</div>
+{/if}
+
+<p style="margin-top:32px"><a href="/">← 返回商品列表</a></p>
+{/block}

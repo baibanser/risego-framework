@@ -1,0 +1,18 @@
+{extend name="layout/base" /}
+{block name="title"}后台登录{/block}
+
+{block name="content"}
+<h1>后台登录</h1>
+<form class="stack" method="post" action="/admin/login" style="max-width:320px">
+  <label>
+    账号
+    <input name="username" value="admin" required autofocus>
+  </label>
+  <label>
+    密码
+    <input name="password" type="password" value="admin123" required>
+  </label>
+  <button class="primary" type="submit">登录</button>
+</form>
+<p class="muted" style="margin-top:16px">示例账号 admin / admin123（真实项目请用哈希存储）。</p>
+{/block}

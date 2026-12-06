@@ -1,0 +1,3 @@
+cache:
+  driver: memory             # memory | file | redis
+  dir: runtime/cache

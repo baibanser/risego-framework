@@ -1,0 +1,25 @@
+{extend name="layout/base" /}
+{block name="title"}{$title}{/block}
+
+{block name="content"}
+<h1>订单 #{$id}</h1>
+<p class="muted">{$created_at|date='Y-m-d H:i'} · {$status_text}</p>
+
+<table style="margin-top:20px">
+  <tr><th>商品</th><th>单价</th><th>数量</th><th>小计</th></tr>
+  {volist name="items" id="it"}
+  <tr>
+    <td>{$it.title}</td>
+    <td>¥{$it.price}</td>
+    <td>{$it.qty}</td>
+    <td class="price">¥{$it.subtotal}</td>
+  </tr>
+  {/volist}
+</table>
+
+<p style="margin-top:20px;text-align:right">
+  合计 <span class="price" style="font-size:20px">¥{$total}</span>
+</p>
+
+<p style="margin-top:32px"><a href="/orders">← 返回订单列表</a></p>
+{/block}

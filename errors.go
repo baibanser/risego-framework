@@ -28,6 +28,12 @@ func (e *HttpError) Error() string {
 // Unwrap 支持 errors.Is / errors.As 沿着 Err 继续查找。
 func (e *HttpError) Unwrap() error { return e.Err }
 
+// ErrResponseWritten 表示响应已经由 handler 或中间件直接写出，框架不应再输出。
+//
+// 中间件里手写响应（重定向、直接返回片段）后必须返回它——通过 c.Abort() 获取。
+// 否则框架会再写一次，net/http 报 "superfluous WriteHeader"。
+var ErrResponseWritten = errors.New("rise: response already written")
+
 // StatusOf 把 error 映射为 HTTP 状态码与消息。
 // 非 HttpError 一律视为 500，避免把内部错误细节泄漏给客户端。
 func StatusOf(err error) (code int, msg string) {

@@ -71,6 +71,20 @@
 - `docs/m0-review.md` ~ `docs/m7-notes.md`：各阶段实现决策与踩坑记录
 - `examples/basic` / `examples/blog`
 
+### 补齐
+
+- `rise.ErrResponseWritten` + `c.Abort()`：中间件直接写响应后告诉框架别再输出。
+  此前中间件短路会导致 `superfluous WriteHeader`（页面看着正常，日志刷错误）
+- handler 返回 `nil, nil` 时不再输出空响应，视为「响应已自行处理」
+- `db/pgx` 归一化 `NUMERIC`：pgx 默认扫成 `pgtype.Numeric`，上层认不出来
+  （表现为价格显示 0 且不报错），现在在驱动层转成 `float64`
+
+### 示例与文档
+
+- `examples/shop`：事务扣库存（并发 20 请求实测 12 成功 8 拒绝，无超卖）、
+  关联预载、分页、会话鉴权、中间件短路
+- `docs/guide/`：四篇入门（项目结构 / 数据与关联 / 事务与并发 / 登录与中间件）
+
 ### API 冻结审查（v0.1.0 前的调整）
 
 审查记录见 [`docs/api-review.md`](docs/api-review.md)。已处理两类型问题：同名不同义、假信号。

@@ -268,7 +268,17 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.commitSession(c)
 
 	if err != nil {
+		// 中间件自己写了响应并调用 c.Abort()：不再输出，否则
+		// net/http 会报 "superfluous WriteHeader"
+		if errors.Is(err, ErrResponseWritten) {
+			return
+		}
 		a.errs.Render(c, err)
+		return
+	}
+
+	// handler 返回 nil 表示「响应已自行处理」（例如直接 WriteTo），不输出空响应
+	if out == nil {
 		return
 	}
 

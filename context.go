@@ -371,6 +371,19 @@ func (c *Context) Text(s string) *Response { return Text(s) }
 // Redirect 直接返回重定向。
 func (c *Context) Redirect(url string, code ...int) *Response { return Redirect(url, code...) }
 
+// Abort 标记「响应已由我写出」，让框架停止后续处理。
+//
+// 用于中间件短路：
+//
+//	if c.Session().Get("uid") == nil {
+//	    if err := c.Redirect("/login").WriteTo(c.Writer); err != nil {
+//	        return err
+//	    }
+//	    return c.Abort()
+//	}
+//	return next()
+func (c *Context) Abort() error { return ErrResponseWritten }
+
 func toStr(v any) string {
 	switch x := v.(type) {
 	case string:

@@ -40,18 +40,32 @@ func main() {
 			}
 		}
 
-		pkgs, perr := parser.ParseDir(fset, path, func(f os.FileInfo) bool {
-			return !strings.HasSuffix(f.Name(), "_test.go")
-		}, parser.ParseComments)
-		if perr != nil {
+		// 不用 parser.ParseDir：它已被标记废弃（不处理 build tags）。
+		// 逐文件 ParseFile 再按包名归组，对检查注释这件事足够。
+		entries, rerr := os.ReadDir(path)
+		if rerr != nil {
 			return nil
 		}
 
-		for _, pkg := range pkgs {
+		pkgs := map[string][]*ast.File{}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			f, ferr := parser.ParseFile(fset, filepath.Join(path, name), nil, parser.ParseComments)
+			if ferr != nil {
+				continue
+			}
+			pkgs[f.Name.Name] = append(pkgs[f.Name.Name], f)
+		}
+
+		for pkgName, pkgFiles := range pkgs {
+			_ = pkgName
 			var missing []string
 			hasPkgDoc := false
 
-			for _, f := range pkg.Files {
+			for _, f := range pkgFiles {
 				if f.Doc != nil {
 					hasPkgDoc = true
 				}

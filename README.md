@@ -18,6 +18,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [指南](docs/guide/README.md) | 四篇入门：项目结构 / 数据与关联 / 事务与并发 / 登录与中间件 |
 | [从 ThinkPHP 迁移](docs/migration-guide.md) | 逐条对照 + 五处思维转变 + 检查清单 |
 | [基准数据](docs/benchmarks.md) | 路由/调度/全链路，以及如何解读 |
 | [参与开发](CONTRIBUTING.md) | 环境、测试约定、代码约定 |
@@ -96,14 +97,17 @@ rise make:model index/Post      # 单表生成到 app/index/model
 
 ## 完整示例
 
-`examples/blog` 是一个 TP 风格的完整模块，对着它可以直观看清迁移前后的差别：
+两个可运行项目，分别对应两份文档：
+
+| 项目 | 配哪份文档 | 内容 |
+|---|---|---|
+| [`examples/blog`](examples/blog) | [迁移指南](docs/migration-guide.md) | TP 风格模块：分页、搜索、关联、验证、软删除、布局继承模板 |
+| [`examples/shop`](examples/shop) | [指南](docs/guide/README.md) | 事务扣库存（含并发验证）、关联预载、会话鉴权、中间件 |
 
 ```bash
-cd examples/blog
-go run .                 # http://127.0.0.1:8000
+cd examples/shop && go run .     # http://127.0.0.1:8000
+cd examples/blog && go run .
 ```
-
-包含：列表（搜索 + 分页）、详情（预载评论）、创建（绑定 + 验证）、软删除、布局继承模板、缓存与失效。
 
 ## 手工搭建
 
@@ -299,7 +303,8 @@ func TestPing(t *testing.T) {
 ├── cmd/rise/          # CLI：new / run / route:list / make:controller
 ├── spikes/            # 4 个可运行的形态验证程序
 ├── examples/basic/    # 最小可运行应用
-└── examples/blog/     # 完整示例：分页/搜索/关联/验证/模板/缓存（迁移指南的标准答案）
+├── examples/blog/     # 迁移指南的配套示例：分页/搜索/关联/验证/模板/缓存
+└── examples/shop/     # 指南的配套示例：事务扣库存/关联预载/会话鉴权
 ```
 
 ## 设计原则

@@ -17,6 +17,7 @@ import (
 
 	pgxlib "github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/baibanser/risego-framework/db"
@@ -181,7 +182,50 @@ func newRows(r pgxlib.Rows) *rows {
 func (r *rows) Columns() []string { return r.cols }
 
 // Scan 直接透传给 pgx。
-func (r *rows) Scan(dest ...any) error { return r.Rows.Scan(dest...) }
+func (r *rows) Scan(dest ...any) error {
+	if err := r.Rows.Scan(dest...); err != nil {
+		return err
+	}
+
+	// pgx 会把 NUMERIC 扫成 pgtype.Numeric，上层（orm 的 toFloat64、模板）认不出来，
+	// 结果是价格显示 0 且不报错。驱动层负责归一化成基础类型——
+	// 这是「适配层」该干的事，换 MySQL 驱动时上层代码不用改。
+	for _, d := range dest {
+		if p, ok := d.(*any); ok {
+			*p = normalizeValue(*p)
+		}
+	}
+	return nil
+}
+
+// normalizeValue 把 pgx 特有的包装类型降级成 Go 基础类型。
+func normalizeValue(v any) any {
+	switch x := v.(type) {
+	case pgtype.Numeric:
+		return numericToFloat(x)
+	case *pgtype.Numeric:
+		if x == nil {
+			return nil
+		}
+		return numericToFloat(*x)
+	}
+	return v
+}
+
+// numericToFloat 把 NUMERIC 转成 float64，转换失败或 NULL 时返回 nil。
+//
+// 注意精度：NUMERIC 能表示比 float64 更大的数与更多小数位。
+// 金额场景建议存整数分，或读成 string 自行处理（本框架选 float64 是为了易用）。
+func numericToFloat(n pgtype.Numeric) any {
+	if !n.Valid {
+		return nil
+	}
+	f, err := n.Float64Value()
+	if err != nil || !f.Valid {
+		return nil
+	}
+	return f.Float64
+}
 
 // Close 关闭结果集。pgx 的 Close 没有返回值，这里统一成 error 以匹配 db.Rows。
 func (r *rows) Close() error {

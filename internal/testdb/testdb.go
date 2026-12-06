@@ -35,7 +35,29 @@ func port() int {
 }
 func user() string     { return env("RISEGO_PG_USER", "root") }
 func password() string { return env("RISEGO_PG_PASSWORD", "root") }
-func dbname() string   { return env("RISEGO_PG_DATABASE", "risego_test") }
+
+// override 由 UseDatabase 设置，优先于环境变量。
+var override string
+
+func dbname() string {
+	if override != "" {
+		return override
+	}
+	return env("RISEGO_PG_DATABASE", "risego_test")
+}
+
+// UseDatabase 让当前包的测试使用独立库。
+//
+// 同一个测试库被多个包的测试共用时，表的建/删会互相干扰：
+// 比如示例项目建了 order_item 并外键引用 product，
+// ORM 测试再 DROP TABLE product 就会失败（有依赖对象）。
+// 在 TestMain 里调一次即可：
+//
+//	func TestMain(m *testing.M) {
+//		testdb.UseDatabase("risego_test_orm")
+//		os.Exit(m.Run())
+//	}
+func UseDatabase(name string) { override = name }
 
 // DSNFor 返回指向指定数据库的连接串。
 func DSNFor(db string) string {
