@@ -56,6 +56,9 @@ type Query struct {
 	distinct  bool
 	forUpdate bool
 
+	// conflict 是 INSERT 的冲突处理策略（OnConflict 系列）。
+	conflict *conflict
+
 	// buildErr 记录链式解析阶段的错误，延迟到执行时抛出，
 	// 这样 Where(...) 仍然可以链式书写而不必每步判错。
 	buildErr error

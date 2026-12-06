@@ -287,6 +287,15 @@ func (q *Query) InsertAll(rows []map[string]any) (int64, error) {
 		sb.WriteString(")")
 	}
 
+	// 批量 upsert：ON CONFLICT 子句只写一次，作用于整条多行 INSERT
+	if q.conflict != nil {
+		clause, cerr := q.buildConflictClause(g, &args)
+		if cerr != nil {
+			return 0, cerr
+		}
+		sb.WriteString(clause)
+	}
+
 	res, err := q.conn.Exec(q.ctxOr(), sb.String(), args...)
 	if err != nil {
 		return 0, err
@@ -325,6 +334,12 @@ func (q *Query) InsertGetID(data map[string]any, pk string) (int64, error) {
 		if !rows.Next() {
 			if err := rows.Err(); err != nil {
 				return 0, err
+			}
+			// ON CONFLICT DO NOTHING 命中冲突时，数据库不返回任何行。
+			// 这不是错误——调用方用「返回 0」判断「已存在、没插入」。
+			// 其余场景（普通 INSERT ... RETURNING 没返回行）才是异常。
+			if q.conflict != nil {
+				return 0, nil
 			}
 			return 0, ErrRecordNotFound
 		}
@@ -437,6 +452,18 @@ func (q *Query) buildInsert(data map[string]any, pk string) (sql string, args []
 
 	sql = fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)",
 		g.QuoteIdent(q.table), strings.Join(cols, ", "), strings.Join(marks, ", "))
+
+	// 冲突子句必须插在 RETURNING 之前：SQL 语法要求
+	// `INSERT ... VALUES ... ON CONFLICT ... RETURNING ...`。
+	// 顺序写反是个很隐蔽的错误——PG 会直接语法报错，但错误信息
+	// 指向 RETURNING 附近，容易以为是那边的问题。
+	if q.conflict != nil {
+		clause, cerr := q.buildConflictClause(g, &args)
+		if cerr != nil {
+			return "", nil, false, cerr
+		}
+		sql += clause
+	}
 
 	suffix, useQuery := g.InsertReturning(pk)
 	sql += suffix

@@ -15,6 +15,7 @@ import (
 
 	pgxlib "github.com/jackc/pgx/v5"
 
+	"github.com/baibanser/risego-framework/db"
 	"github.com/baibanser/risego-framework/db/pgx"
 )
 
@@ -156,4 +157,10 @@ func createDatabaseIfMissing(name string) error {
 		return fmt.Errorf("创建数据库失败: %w", err)
 	}
 	return nil
+}
+
+// OpenConn 返回 db.Conn（部分测试直接操查询构造器，不需要 *pgx.Conn 的具体类型）。
+func OpenConn(t *testing.T) db.Conn {
+	t.Helper()
+	return Open(t)
 }

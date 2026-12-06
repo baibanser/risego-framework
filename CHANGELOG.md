@@ -33,6 +33,18 @@
 - `deny_module_list` 在路由匹配**之前**生效——即便显式注册了
   `/common/xxx` 也无法从 URL 访问（TP 里 common 本就不参与路由）
 
+#### 写入
+
+- **`OnConflict` / `DoUpdate` / `DoNothing` / `DoUpdateWhere`**：原子 upsert。
+  统计类写入的经典问题是「先查再插/更新」在并发下丢数据——两个请求同时
+  判定「不存在」，一个插入失败或互相覆盖；upsert 把判断与写入合成一条语句
+- **`db.Raw`**：用于 `ON CONFLICT` 里无法用占位符表达的位置
+  （`counter.hits + 1`、`excluded.updated_at`）。内容原样拼入 SQL，
+  只能传代码里的常量
+- `Insert` 在 `DO NOTHING` 命中冲突时返回 0 而不是 `ErrRecordNotFound`
+  ——「已存在、没插入」不是错误
+- `ToInsertSQL` / `ToInsertAllSQL`：调试时查看生成的 INSERT 语句
+
 #### 查询范围
 
 - **`Scope` / `ScopeArgs`**：命名查询范围（对应 TP 的 `scope`）。
