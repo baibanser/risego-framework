@@ -350,7 +350,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 请求/响应 | ~85% | `token`、请求缓存、Download |
 | 模板 | ~80% | 5 个标签（in/present/defined/assign/url）；不支持的表达式已改为报错 |
 | 验证器 | ~92% | `activeUrl`、`token`、`method`、IP 白名单 |
-| 横切 | ~97% | Trace 面板（请求级耗时分解） |
+| 横切 | ~99% | 模板剩余标签 |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL + 域名 + 聚合 + 范围 + upsert + 慢SQL 批次完成后）
+> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL + 域名 + 聚合 + 范围 + upsert + 慢SQL + Trace 批次完成后）

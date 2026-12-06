@@ -35,6 +35,17 @@
 
 #### 可观测性
 
+- **Trace 面板**（`trace` 包）：开发期在 HTML 页面底部注入浮层，
+  显示总耗时、SQL 条数与累计耗时、**SQL 占比**（≥50% 标红）、状态码、
+  以及按耗时降序排列的 SQL 列表。`Enabled` 只在 debug 打开——
+  面板会暴露 SQL 原文与参数
+- 新增框架钩子 **`WithResponseFlusher`**：响应写出后给中间件一次
+  「看到完整响应再改写」的机会。用 `defer` 统一收尾，
+  避免在 `serve` 的多条提前 return 路径上逐个补调用
+- **修掉一个真实缺陷**：`serve()` 之前用形参 `w` 而不是 `c.Writer` 写响应，
+  导致中间件替换 `c.Writer`（缓冲、压缩、改写）完全无效——
+  「中间件装了但没效果」很难从现象反推
+
 - **慢 SQL 告警**：`db/instrument` 包 + `database.slow_threshold`（默认 200ms）。
   超阈值记 WARN（表名、耗时、参数个数），失败 SQL 必记 ERROR。
   `context` 里用 `instrument.WithTraceID` / `WithPath` 放标识，

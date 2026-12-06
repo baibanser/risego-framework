@@ -390,11 +390,21 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // 两者的「执行 + 会话提交 + 错误渲染」逻辑必须完全一致，
 // 复制一份迟早会漏改其中一处（比如忘了 commitSession）。
 func (a *App) serve(c *Context, w http.ResponseWriter, r *http.Request, h Handler) {
+	// 收尾钩子用 defer 而不是在末尾直接调用：serve 里有 5 处提前 return
+	// （app_begin 失败、handler 报错、写入失败…），逐处补调用迟早漏一处，
+	// 漏掉的表现是「错误页面正常显示，但中间件缓冲的内容悄悄丢了」。
+	// defer 会带上当时的返回值，但要显式传——用闭包捕获命名返回值更直观，
+	// 这里用一个变量接住。
+	var flushErr error
+	defer func() { runResponseFlusher(c, flushErr) }()
+	// 注意：flushErr 在每条出错路径上都会被赋值（见下面的 flushErr = err）。
+
 	// app_begin：路由已匹配，请求参数可用。监听器出错时走统一错误处理，
 	// 不再执行 handler——与 ThinkPHP 的 Hook::listen('app_begin') 行为一致。
 	// 只有注册过监听器时才 Fire，避免每次请求都做一次 map 查找。
 	if a.hasEvents() {
 		if err := a.Events().Fire(event.AppBegin, event.WithData("context", c), event.WithData("path", r.URL.Path)); err != nil {
+			flushErr = err
 			a.commitSession(c)
 			a.errs.Render(c, err)
 			return
@@ -407,6 +417,7 @@ func (a *App) serve(c *Context, w http.ResponseWriter, r *http.Request, h Handle
 	a.commitSession(c)
 
 	if err != nil {
+		flushErr = err
 		// 中间件自己写了响应并调用 c.Abort()：不再输出，否则
 		// net/http 会报 "superfluous WriteHeader"
 		if errors.Is(err, ErrResponseWritten) {
@@ -423,11 +434,46 @@ func (a *App) serve(c *Context, w http.ResponseWriter, r *http.Request, h Handle
 
 	resp, err := Negotiate(out)
 	if err != nil {
+		flushErr = err
 		a.errs.Render(c, err)
 		return
 	}
-	if err := resp.WriteTo(w); err != nil {
-		a.Log().Error("write response failed", "err", err)
+	// 写 c.Writer 而不是形参 w：中间件可能替换 c.Writer 来缓冲或改写响应
+	// （trace 面板、gzip、CORS 都在这么做）。用 w 会绕过它们，
+	// 表现就是「中间件装了但完全没效果」——这类问题很难从现象反推。
+	werr := resp.WriteTo(c.Writer)
+	if werr != nil {
+		flushErr = werr
+		a.Log().Error("write response failed", "err", werr)
+	}
+}
+
+// ResponseFlusher 是响应写出后的收尾钩子。
+//
+// 只定义接口、不依赖具体实现：框架不该认识 trace 这类可选功能。
+// 任何中间件都可以往 context 里塞一个实现来接管收尾。
+type ResponseFlusher interface {
+	FlushResponse(err error)
+}
+
+// responseFlusherKey 是 context 里收尾器的键。
+type responseFlusherKey struct{}
+
+// WithResponseFlusher 把收尾器挂到请求上。
+func WithResponseFlusher(c *Context, f ResponseFlusher) {
+	c.Request = c.Request.WithContext(
+		context.WithValue(c.Request.Context(), responseFlusherKey{}, f))
+}
+
+// runResponseFlusher 执行已注册的收尾器。
+func runResponseFlusher(c *Context, err error) {
+	if c.Request == nil {
+		return
+	}
+	if v := c.Request.Context().Value(responseFlusherKey{}); v != nil {
+		if f, ok := v.(ResponseFlusher); ok {
+			f.FlushResponse(err)
+		}
 	}
 }
 
