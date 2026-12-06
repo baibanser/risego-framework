@@ -33,6 +33,19 @@
 - `deny_module_list` 在路由匹配**之前**生效——即便显式注册了
   `/common/xxx` 也无法从 URL 访问（TP 里 common 本就不参与路由）
 
+#### 查询范围
+
+- **`Scope` / `ScopeArgs`**：命名查询范围（对应 TP 的 `scope`）。
+  模型上定义 `ScopeXxx(q *Model[T]) *Model[T]`，用 `.Scope("published,recent")`
+  应用；带参数用 `.ScopeArgs("byAuthor", 7)`。范围名拼错在 `Select/Count/Find/Paginate`
+  上都会报错，不会静默返回全部数据
+- **`Search`**：数据驱动的搜索器（对应 TP 的 `withSearch`）。
+  模型上定义 `SearchXxx(q, value, all) *Model[T]`，`.Search(c.Query())` 一键套用；
+  没有对应搜索器的键静默跳过（`page`/`sort` 这类参数很常见）
+- 参数做类型校验：数值类型允许转换（`int` → `int64`），
+  不匹配时报错并指明是第几个参数——静默零值会把「传错参数」
+  变成「条件永远不成立」，排查成本很高
+
 #### 关联统计
 
 - **`WithSum` / `WithMax` / `WithMin` / `WithAvg`**：按关联聚合字段值，

@@ -29,6 +29,8 @@ type Model[T any] struct {
 	with      []string
 	withCount []string
 	withAggs  []aggregate
+
+	scopeErr error // 范围方法缺失等错误，由执行方法抛出
 }
 
 // Of 创建绑定到某个模型的查询入口。
@@ -324,7 +326,12 @@ func (m *Model[T]) WithCount(names ...string) *Model[T] {
 func (m *Model[T]) ToSQL() (string, []any) { return m.q.ToSQL() }
 
 // Count 返回满足条件的行数。
-func (m *Model[T]) Count() (int64, error) { return m.q.Count() }
+func (m *Model[T]) Count() (int64, error) {
+	if err := m.checkScopeErr(); err != nil {
+		return 0, err
+	}
+	return m.q.Count()
+}
 
 // Paginate 分页查询（对应 ThinkPHP 的 paginate）。
 //
@@ -332,6 +339,9 @@ func (m *Model[T]) Count() (int64, error) { return m.q.Count() }
 //	page.WithContext(c.URL.Path, c.URL.Query())
 //	return page.ToMap()   // 或 page.HTML()
 func (m *Model[T]) Paginate(current, size int) (*paginate.Page[*T], error) {
+	if err := m.checkScopeErr(); err != nil {
+		return nil, err
+	}
 	if current <= 0 {
 		current = 1
 	}
@@ -379,6 +389,9 @@ func (m *Model[T]) Create(ptr *T) error {
 // 若按值返回，拷贝后的 Base.owner 会指向旧副本，Save() 就会改错对象。
 // 这是 M0 的一个实质发现，见 docs/m0-review.md。
 func (m *Model[T]) Find() (*T, error) {
+	if err := m.checkScopeErr(); err != nil {
+		return nil, err
+	}
 	row, err := m.q.Limit(1).Find()
 	if err != nil {
 		return nil, err
@@ -399,6 +412,12 @@ func (m *Model[T]) Find() (*T, error) {
 
 // Select 返回全部记录。
 func (m *Model[T]) Select() ([]*T, error) {
+	// 范围方法名拼错时，链式调用没法就地返回错误，
+	// 因此在这里（真正执行 SQL 的地方）统一检查一次。
+	if err := m.checkScopeErr(); err != nil {
+		return nil, err
+	}
+
 	rows, err := m.q.Select()
 	if err != nil {
 		return nil, err
