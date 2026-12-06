@@ -193,7 +193,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `WithCount` | 同名 | `.WithCount()` | ✅ |
 | 查询范围 `scope` | `scopeXxx` | — | ❌ |
 | 搜索器 `search` | `searchXxxAttr` | — | ❌ |
-| `Collection` | 同名 | — | ❌ |
+| `Collection` | 同名 | `Collection[T]`：Filter/Reject/Each/Chunk/Sort/First/Last + 包级 Map/Pluck/Sum/GroupBy/PluckMap | ✅ |
 | `Paginate` | 同名 | `.Paginate(cur, size)` | ✅ |
 
 ---
@@ -305,11 +305,11 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | cache | memory/file/redis、`Get/Set/Delete/Has/Clear/Increment` | ✅ |
 | cache | `Tag` / `Remember` | ❌ |
 | session | memory/file/redis、`Get/Set/Delete/Clear/Destroy` | ✅ |
-| session | `Flash`（闪存消息） | ❌ |
-| cookie | `Get/Set` | ⚠️ |
-| cookie | `Forever/Delete/签名加密` | ❌ |
-| upload | `Ext/Open/Save` | ⚠️ |
-| upload | `Validate(size/ext/mime)` / `HashName` | ❌ |
+| session | `Flash`/`GetFlash`/`AllFlash`/`Reflash`/`HasFlash` | ✅ |
+| cookie | `http/cookie`：签名（HMAC-SHA256）、`Value/Forever/Delete/Get`、常量时间比较 | ✅ |
+| cookie | 签名密钥强度校验（≥32 字节） | ✅ |
+| upload | `Ext/Open/Save/Validate/HashName/StampName` | ✅ |
+| upload | `Validate` 含 MIME 内容嗅探（防改扩展名的 webshell） | ✅ |
 | lang | YAML 语言包、点语法、`{name}`/`:name` 占位符、Accept-Language 协商、回退链 | ✅ |
 | event | `Listen/Fire`、优先级、Once、通配、Cancel；app_begin 已挂接请求链路 | ✅ |
 | event | 模型事件（10 钩子） | ✅ |
@@ -332,11 +332,11 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `rise make:controller` | ✅ |
 | `rise make:model` | ✅ |
 | `rise db:inspect` | ✅ |
-| `rise make:validate` | ❌ |
-| `rise make:middleware` | ❌ |
-| `rise make:command` | ❌ |
-| `rise clear` | ❌ |
-| `rise version` | ❌ |
+| `rise make:validate` | ✅ |
+| `rise make:middleware` | ✅ |
+| `rise make:command` | ✅ |
+| `rise clear` | ✅ |
+| `rise version` | ✅ |
 
 ---
 
@@ -350,7 +350,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 请求/响应 | ~85% | `token`、请求缓存、Download |
 | 模板 | ~80% | 5 个标签（in/present/defined/assign/url）；不支持的表达式已改为报错 |
 | 验证器 | ~92% | `activeUrl`、`token`、`method`、IP 白名单 |
-| 横切 | ~80% | `Flash`、cookie 签名、upload 安全校验 |
-| CLI | ~70% | 4 个 make 命令、clear、version |
+| 横切 | ~95% | Trace 面板、慢 SQL 告警 |
+| CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（P0 + P1 批次完成后）
+> 本表最后更新：2026-12-06（P0 + P1 + P2 批次完成后）

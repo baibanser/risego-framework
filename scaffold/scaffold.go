@@ -143,6 +143,164 @@ app.Get("%[3]s/:id", %[1]s.Show).Name("%[4]s.show")`,
 		ident, typeName, base, base[1:])
 }
 
+// Validator 生成验证器骨架，返回相对路径与内容。
+//
+//	rise make:validate index/User
+//	  → app/index/validate/user.go
+//
+// 生成的类型实现 Validate(rules) 便于在控制器里一行调用。
+func Validator(module, name string) (string, []byte, error) {
+	if module == "" {
+		module = "index"
+	}
+	typeName := Camel(name)
+	if typeName == "" {
+		return "", nil, fmt.Errorf("scaffold: validator name is empty")
+	}
+
+	fileName := Snake(typeName) + ".go"
+	relPath := filepath.ToSlash(filepath.Join("app", module, "validate", fileName))
+
+	content := fmt.Sprintf(`package validate
+
+import v "github.com/baibanser/risego-framework/validate"
+
+// %[1]sRules 是 %[1]s 的校验规则。
+//
+// 规则语法与 ThinkPHP 一致，可直接从旧项目照抄：
+//
+//	"name":  "require|max:25",
+//	"email": "require|email|unique:user,email",
+//
+// 注意：unique 需要数据库连接，用 c.Validate() 调用时会自动注入。
+func %[1]sRules() v.Rules {
+	return v.Rules{
+		"name": "require|max:25",
+	}
+}
+
+// %[1]sScenes 是场景定义（对应 ThinkPHP 的 $scene）。
+//
+// 场景只校验列出的字段，未列出的跳过：
+//
+//	"edit": {"name"},
+func %[1]sScenes(vt *v.Validator) *v.Validator {
+	return vt.Scene("edit", "name")
+}
+`, typeName)
+
+	return relPath, []byte(content), nil
+}
+
+// Middleware 生成中间件骨架。
+//
+//	rise make:middleware Auth
+//	  → middleware/auth.go
+//
+// 中间件放在项目根的 middleware/ 目录而不是 app/<module>/，
+// 因为同一个中间件通常被多个模块复用。
+func Middleware(name string) (string, []byte, error) {
+	typeName := Camel(name)
+	if typeName == "" {
+		return "", nil, fmt.Errorf("scaffold: middleware name is empty")
+	}
+
+	fileName := Snake(typeName) + ".go"
+	relPath := filepath.ToSlash(filepath.Join("middleware", fileName))
+
+	content := fmt.Sprintf(`package middleware
+
+import rise "github.com/baibanser/risego-framework"
+
+// %[1]s 中间件。
+//
+// rise.Middleware 是函数类型，所以中间件就是一个普通函数：
+//
+//	app.Use(middleware.%[1]s())
+//
+// 需要放行时 return next()；需要拦截时直接写响应并 return c.Abort()。
+//
+// 拦截示例（注意必须 c.Abort()，否则框架会再写一次响应，
+// 日志里会出现 superfluous WriteHeader）：
+//
+//	if c.Session().Get("uid") == nil {
+//	    _ = c.Redirect("/login").WriteTo(c.Writer)
+//	    return c.Abort()
+//	}
+//	return next()
+func %[1]s() rise.Middleware {
+	return func(c *rise.Context, next rise.Next) error {
+		// 在 next() 之前做前置处理
+		if err := next(); err != nil {
+			return err
+		}
+		// 在 next() 之后做后置处理（此时响应可能已写出）
+		return nil
+	}
+}
+`, typeName)
+
+	return relPath, []byte(content), nil
+}
+
+// Command 生成控制台命令骨架。
+//
+//	rise make:command SyncUser
+//	  → command/sync_user.go
+func Command(name string) (string, []byte, error) {
+	typeName := Camel(name)
+	if typeName == "" {
+		return "", nil, fmt.Errorf("scaffold: command name is empty")
+	}
+
+	fileName := Snake(typeName) + ".go"
+	relPath := filepath.ToSlash(filepath.Join("command", fileName))
+	cmdName := strings.ToLower(strings.ReplaceAll(Snake(strings.TrimSuffix(typeName, "Command")), "_", ":"))
+
+	content := fmt.Sprintf(`package command
+
+import (
+	"fmt"
+
+	"github.com/baibanser/risego-framework/console"
+)
+
+// %[1]s 返回命令定义。
+//
+// 注册：在 main.go 里
+//
+//	if len(os.Args) > 1 {
+//	    k := console.New(app)
+//	    k.Add(command.%[1]s())
+//	    os.Exit(k.Run(os.Args[1:]))
+//	}
+//
+// 运行：go run . %[2]s
+//
+// Flags 里声明过的选项才能用，未声明的会被直接拒绝——
+// 这样把 --limt 打成 --limit 时能立刻发现，而不是静默当成默认值。
+func %[1]s() console.Command {
+	return console.Command{
+		Name:  %[2]q,
+		Usage: "%[2]s [--limit N]",
+		Desc:  "在这里写一句说明",
+		Flags: []console.Flag{
+			{Name: "limit", Short: "l", Default: "10", Usage: "处理条数"},
+			{Name: "force", Short: "f", Bool: true, Usage: "强制执行"},
+		},
+		Run: func(c *console.Context) error {
+			limit := c.FlagInt("limit")
+			force := c.FlagBool("force")
+			fmt.Printf("%%s: limit=%%d force=%%v\n", %[2]q, limit, force)
+			return nil
+		},
+	}
+}
+`, typeName, cmdName)
+
+	return relPath, []byte(content), nil
+}
+
 func lastSegment(p string) string {
 	if i := strings.LastIndexByte(p, '/'); i >= 0 {
 		return p[i+1:]

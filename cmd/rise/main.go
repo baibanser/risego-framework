@@ -51,6 +51,14 @@ func main() {
 		cmdRouteGen()
 	case "make:controller":
 		cmdMakeController(args)
+	case "make:validate":
+		cmdMakeValidate(args)
+	case "make:middleware":
+		cmdMakeMiddleware(args)
+	case "make:command":
+		cmdMakeCommand(args)
+	case "clear":
+		cmdClear()
 	case "db:inspect":
 		cmdDBInspect(args)
 	case "make:model":
@@ -80,6 +88,14 @@ func usage() {
         扫描 app/*/controller，生成 route/gen.go（零反射）
   rise make:controller <module/Name>
         生成控制器，并打印注册代码片段
+  rise make:validate <module/Name>
+        生成验证器（规则 + 场景）
+  rise make:middleware <Name>
+        生成中间件
+  rise make:command <Name>
+        生成控制台命令
+  rise clear
+        清空 runtime 目录（日志与缓存产物）
   rise db:inspect [table...] [--out dir] [--package name] [--schema s] [--force]
         读数据库表结构，生成 Go 模型（含外键关联）
   rise make:model [module/]Name
@@ -519,4 +535,113 @@ func indent(s, prefix string) string {
 func fatal(msg string) {
 	fmt.Fprintln(os.Stderr, "✗ "+msg)
 	os.Exit(1)
+}
+
+// writeScaffold 是三个 make 命令共用的落盘逻辑。
+//
+// 抽出来是因为它们的差异只在「调用哪个生成器」，避免三份重复的
+// Stat/MkdirAll/WriteFile 与错误提示。
+func writeScaffold(rel string, content []byte, hint string) {
+	if _, err := os.Stat(rel); err == nil {
+		fatal("文件已存在: " + rel)
+	}
+	if err := os.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+		fatal(err.Error())
+	}
+	if err := os.WriteFile(rel, content, 0o644); err != nil {
+		fatal(err.Error())
+	}
+	fmt.Printf("✓ 已生成 %s\n", rel)
+	if hint != "" {
+		fmt.Printf("\n%s\n", hint)
+	}
+}
+
+// cmdMakeValidate 生成验证器。
+func cmdMakeValidate(args []string) {
+	if len(args) < 1 {
+		fatal("用法: rise make:validate <module/Name>\n例如: rise make:validate index/User")
+	}
+
+	spec := args[0]
+	module, name := "index", spec
+	if i := strings.IndexByte(spec, '/'); i >= 0 {
+		module, name = spec[:i], spec[i+1:]
+	}
+
+	rel, content, err := scaffold.Validator(module, name)
+	if err != nil {
+		fatal(err.Error())
+	}
+
+	writeScaffold(rel, content, "在控制器里这样用（unique 规则会自动拿数据库连接）：\n"+
+		"    if err := c.Validate(validate.UserRules(), \"edit\"); err != nil {\n"+
+		"        return c.Error(err.Error())\n"+
+		"    }")
+}
+
+// cmdMakeMiddleware 生成中间件。
+func cmdMakeMiddleware(args []string) {
+	if len(args) < 1 {
+		fatal("用法: rise make:middleware <Name>\n例如: rise make:middleware Auth")
+	}
+
+	rel, content, err := scaffold.Middleware(args[0])
+	if err != nil {
+		fatal(err.Error())
+	}
+
+	typeName := scaffold.Camel(args[0])
+	writeScaffold(rel, content, "注册：\n"+
+		"    app.Use(middleware."+typeName+"())              // 全局\n"+
+		"    app.Group(\"/admin\", ...).Middleware(middleware."+typeName+"())  // 分组")
+}
+
+// cmdMakeCommand 生成控制台命令。
+func cmdMakeCommand(args []string) {
+	if len(args) < 1 {
+		fatal("用法: rise make:command <Name>\n例如: rise make:command SyncUser")
+	}
+
+	rel, content, err := scaffold.Command(args[0])
+	if err != nil {
+		fatal(err.Error())
+	}
+
+	typeName := scaffold.Camel(args[0])
+	writeScaffold(rel, content, "注册（main.go）：\n"+
+		"    if len(os.Args) > 1 {\n"+
+		"        k := console.New(app)\n"+
+		"        k.Add(command."+typeName+"())\n"+
+		"        os.Exit(k.Run(os.Args[1:]))\n"+
+		"    }")
+}
+
+// cmdClear 清空 runtime 目录。
+//
+// 只删 runtime 下的内容，不删目录本身——很多进程（日志、缓存）
+// 依赖目录存在。也不删 storage（用户上传的文件不该被清缓存动作波及）。
+func cmdClear() {
+	const dir = "runtime"
+
+	if _, err := os.Stat(dir); err != nil {
+		fmt.Println("runtime 目录不存在，无需清理")
+		return
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		fatal(err.Error())
+	}
+
+	removed := 0
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		if err := os.RemoveAll(path); err != nil {
+			fatal("删除 " + path + " 失败: " + err.Error())
+		}
+		removed++
+	}
+
+	fmt.Printf("✓ 已清空 runtime（%d 项）\n", removed)
 }

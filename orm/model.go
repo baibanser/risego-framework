@@ -417,7 +417,19 @@ func (m *Model[T]) Select() ([]*T, error) {
 	return out, nil
 }
 
-// withNode 是 With 解析后的树节点，支持任意深度嵌套。
+// Get 返回数据集（对应 ThinkPHP 的 all() / select() 的 Collection 形态）。
+//
+// 与 Select 的区别只在返回类型：Select 返回 []*T（可当普通切片用），
+// Get 返回 Collection[T]（额外提供 Filter/Pluck/GroupBy 等链式加工）。
+// 两者数据完全一致，按用途挑一个即可。
+func (m *Model[T]) Get() (Collection[T], error) {
+	items, err := m.Select()
+	if err != nil {
+		return nil, err
+	}
+	return Collection[T](items), nil
+}
+
 type withNode struct {
 	name     string
 	children []*withNode

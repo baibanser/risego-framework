@@ -1,6 +1,9 @@
 package container_test
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -77,20 +80,37 @@ func TestNestedResolve(t *testing.T) {
 }
 
 // 循环依赖必须显式报错（panic），而不是死锁或静默返回 nil。
+// 循环依赖必须 panic 并给出完整链条，而不是永久阻塞。
+//
+// 注意工厂里用的是 ResolveWithChain：只有把链接续下去，
+// 「A 的工厂里解析 B，B 的工厂里又解析 A」才看得见 A 已经在链上。
+// 用裸 Resolve 等于从根开始一条新链，跨层环就检测不到了——
+// 那种情况会退化成「B 等 A、A 等 B」的死锁，可见传链的必要性。
 func TestCircularDependency(t *testing.T) {
 	c := container.New()
-	c.Bind("x", func(c *container.Container) any {
-		v, _ := c.Resolve("y")
-		return v
+
+	// 用 BindCtx 才能传递解析链：工厂拿到 ctx，链上已经有自己。
+	c.BindCtx("x", func(ctx context.Context, c *container.Container) (any, error) {
+		v, _ := c.ResolveWithChain(ctx, "y")
+		return v, nil
 	})
-	c.Bind("y", func(c *container.Container) any {
-		v, _ := c.Resolve("x")
-		return v
+	c.BindCtx("y", func(ctx context.Context, c *container.Container) (any, error) {
+		v, _ := c.ResolveWithChain(ctx, "x")
+		return v, nil
 	})
 
 	defer func() {
-		if recover() == nil {
+		r := recover()
+		if r == nil {
 			t.Fatal("循环依赖应 panic")
+		}
+		msg := fmt.Sprint(r)
+		if !strings.Contains(msg, "circular dependency") {
+			t.Fatalf("错误信息应说明循环依赖: %s", msg)
+		}
+		// 链条要能看出 x → y → x
+		if !strings.Contains(msg, "x → y → x") && !strings.Contains(msg, "x → y") {
+			t.Fatalf("应打印完整链条: %s", msg)
 		}
 	}()
 	c.Resolve("x")

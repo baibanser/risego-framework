@@ -7,22 +7,48 @@
 
 ### 新增
 
-- **数据层补齐 ThinkPHP 完整查询能力**：`Join/LeftJoin/RightJoin/FullJoin`、`Alias`、
+#### 数据层
+
+- **查询构造器补齐 ThinkPHP 完整能力**：`Join/LeftJoin/RightJoin/FullJoin`、`Alias`、
   多表 `Field`、`Distinct/Lock/Page/Union/UnionAll/When`、
   `WhereLike/WhereNotLike/WhereILike/WhereNotIn/WhereNotBetween/WhereExists/WhereNotExists`、
   `Group/Having/HavingRaw`、`Sum/Min/Max/Avg`、`Column/Chunk/SetInc/SetDec/InsertAll`。
   ORM 层同步暴露，`Model[T]` 上可直接链式调用
+- **`orm.Collection[T]`**：数据集类型，支持 `Filter`/`Reject`/`Each`/`Chunk`/`Sort`/
+  `First`/`Last`/`ToMap`，以及包级 `Map`/`Pluck`/`PluckMap`/`Sum`/`GroupBy`。
+  `Model[T].Get()` 返回 Collection，`Select()` 仍返回 `[]*T`
+
+#### 请求与响应
+
 - **`c.Success` / `c.Error` / `c.Result`**：ThinkPHP 风格的跳转响应。
   AJAX 请求返回 `{code,msg,data,url,wait}`，页面请求渲染跳转页
 - **`c.Validate`**：直接用合并后的请求参数校验，自动注入数据库连接供 `unique` 使用
+- **`http/cookie` 包**：HMAC-SHA256 签名 Cookie，`Value`/`Forever`/`Delete`/`Get`；
+  验签用常量时间比较防时序攻击；`ParseSecret` 强制密钥 ≥32 字节
+- **`upload.Validate`**：与保存解耦的校验（`Extensions`/`MIMETypes`/`MaxBytes`），
+  `MIMETypes` 做**内容嗅探**——改名成 `.png` 的 webshell 会被识别并拒绝；
+  新增 `HashName`（内容哈希命名，可去重）与 `StampName`
+
+#### 验证
+
+- **规则补齐 12 条**：`unique`（查库去重，支持排除自身）、
+  `chs/chsAlpha/chsAlphaNum/chsDash`、`after/before/expire`、
+  `different`、`requireIf/requireWith`、`file/fileExt/fileMime/fileSize`
+- **`validate.Extend` / `ExtendMessage`**：注册自定义规则，无需改框架代码
+
+#### 基础设施
+
 - **`lang` 包**：YAML 语言包、点语法 key、`{name}` 与 `:name` 两种占位符、
   `Accept-Language` 协商、当前语言 → 回退语言 → key 三级降级
 - **`event` 包**：`Listen/Fire`、优先级、`Once`、`name.*` 通配、`Cancel`；
   `app_begin` 已挂接请求链路（监听器出错则不执行 handler）
-- **验证规则补齐 12 条**：`unique`（查库去重，支持排除自身）、
-  `chs/chsAlpha/chsAlphaNum/chsDash`、`after/before/expire`、
-  `different`、`requireIf/requireWith`、`file/fileExt/fileMime/fileSize`
-- **`validate.Extend` / `ExtendMessage`**：注册自定义规则，无需改框架代码
+- **`session.Flash`**：一次性消息（`Flash`/`GetFlash`/`AllFlash`/`Reflash`/`HasFlash`），
+  存在独立命名空间，不污染普通 session 数据
+- **`container.BindCtx`**：能拿到解析链的工厂注册方式，支持跨层循环依赖检测
+
+#### 工具
+
+- **CLI 补齐**：`make:validate` / `make:middleware` / `make:command` / `clear`
 
 ### 修复
 
@@ -30,7 +56,13 @@
   `{$user['name']}` 这类不支持的表达式此前会编译成功但渲染为空，现在编译期明确报错
 - **`volist` 的 `offset` / `length` / `empty` 属性生效**（此前被静默忽略）；
   `mod` 属性显式拒绝而非当没写；未知属性直接报错
-- `requireIf` / `requireWith` 此前永远不会触发（空值被主流程提前跳过）
+- **`requireIf` / `requireWith` 永不生效**：空值被主流程提前跳过，导致
+  这两条「专门处理空值」的规则永远不执行
+- **`container` 并发首次解析会 panic**：早期用全局 `resolving` map 判断循环依赖，
+  50 个 goroutine 同时解析同一服务时第 2 个就报「循环依赖」。
+  现在解析链通过 context 传递，按调用栈隔离，两种情形不再混淆
+- **`container` 并发下工厂可能执行两次**：`close(done)` 先于写入实例缓存，
+  等待者被唤醒时读不到值，于是又执行一次工厂。改为「先写缓存再放行」
 - 方言层：`COUNT(*) as cnt` 这类函数别名此前漏加引号；
   子查询里的纯数字字面量（`SELECT 1`）被误当列名引用
 
@@ -38,6 +70,7 @@
 
 - 模板自定义标签库、`{assign}`、`{php}` 仍未支持（有意）
 - `lang` 未做模块级语言包覆盖（TP 的 `app/<module>/lang` 分层）
+- `session.Session` 是请求级对象，不支持跨 goroutine 并发写（与 TP 一致）
 
 ## [0.1.0] - 2026-12-06
 
