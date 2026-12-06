@@ -248,6 +248,17 @@ func (c *Context) Param(name string) string {
 	return c.routeVars[name]
 }
 
+// Module 返回当前模块（对应 ThinkPHP 的 request()->module()）。
+//
+// 只在走多模块自动解析时有值；显式注册的路由返回空串。
+func (c *Context) Module() string { return c.Param("module") }
+
+// Controller 返回当前控制器名（对应 request()->controller()）。
+func (c *Context) Controller() string { return c.Param("controller") }
+
+// Action 返回当前操作名（对应 request()->action()）。
+func (c *Context) Action() string { return c.Param("action") }
+
 // Query 取 URL 查询参数。
 func (c *Context) Query(key string, def ...string) string {
 	c.initParams()

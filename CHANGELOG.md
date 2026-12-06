@@ -18,6 +18,21 @@
   `First`/`Last`/`ToMap`，以及包级 `Map`/`Pluck`/`PluckMap`/`Sum`/`GroupBy`。
   `Model[T].Get()` 返回 Collection，`Select()` 仍返回 `[]*T`
 
+#### URL 约定
+
+- **伪静态后缀**（`url_html_suffix`）：`/index/user/read.html` 与不带后缀等价。
+  三态语义与 TP 一致：`"html"` 只认该后缀（支持 `html|shtml`）、
+  `""` 接受任意后缀、`false` 禁止伪静态
+- **多模块自动解析**：`/index/user/read/id/1.html` 自动分发到注册的
+  `/index/user/read`，参数注入为路由变量（`c.Param("id")` 与 `c.Input("id")` 都能取到）。
+  支持 `app_multi_module` / `default_module` / `default_controller` /
+  `default_action` / `deny_module_list` / `url_convert`
+- **TP 的 URL 别名约定**：`/`、`/index`、`/index/index`、`/index/index/index`
+  全部指向首页；`/user` 与 `/user/index` 都指向 `User::Index`
+- **`c.Module()` / `c.Controller()` / `c.Action()`**：取当前解析出的三段
+- `deny_module_list` 在路由匹配**之前**生效——即便显式注册了
+  `/common/xxx` 也无法从 URL 访问（TP 里 common 本就不参与路由）
+
 #### 请求与响应
 
 - **`c.Success` / `c.Error` / `c.Result`**：ThinkPHP 风格的跳转响应。

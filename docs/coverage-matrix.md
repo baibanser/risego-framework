@@ -214,9 +214,9 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 路由绑定 `bind` | 同名 | — | ❌ |
 | 注解路由 | `@route` | 代码生成 `route:gen` | 🔵 ADR-17 |
 | 路由缓存 | `route_check_cache` | — | 🔵 P4 平台能力替代 |
-| 多模块自动解析 | `/index/user/read` | — | ❌ |
-| 伪静态后缀 | `url_html_suffix` | — | ❌ |
-| `url_convert` | 驼峰↔下划线 | — | ❌ |
+| 多模块自动解析 | `/index/user/read` | `/index/user/read/id/1` 自动解析，支持 default_module/deny_module_list/url_convert | ✅ |
+| 伪静态后缀 | `url_html_suffix` | 三态语义（html / "" / false），支持 `html\|shtml` 多后缀 | ✅ |
+| `url_convert` | 驼峰↔下划线 | `UserInfo` ↔ `/user_info`；关闭后区分大小写 | ✅ |
 
 ---
 
@@ -346,11 +346,11 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 |---|---|---|
 | 查询构造器 | ~90% | `withSum` 系、`OnConflict`、`WhereXor` |
 | ORM 模型 | ~90% | `scope`、`search`、`Collection` |
-| 路由 | ~75% | 多模块解析、伪静态、`url_convert` |
+| 路由 | ~90% | 域名路由、路由绑定 `bind` |
 | 请求/响应 | ~85% | `token`、请求缓存、Download |
 | 模板 | ~80% | 5 个标签（in/present/defined/assign/url）；不支持的表达式已改为报错 |
 | 验证器 | ~92% | `activeUrl`、`token`、`method`、IP 白名单 |
 | 横切 | ~95% | Trace 面板、慢 SQL 告警 |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（P0 + P1 + P2 批次完成后）
+> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL 约定批次完成后）

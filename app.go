@@ -66,6 +66,9 @@ type App struct {
 	viewOnce sync.Once
 	viewEng  *thinktpl.Engine
 
+	urlPolOnce sync.Once
+	urlPol     urlPolicy
+
 	langOnce sync.Once
 	langs    *lang.Translator
 
@@ -290,20 +293,38 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.pool.Put(c)
 	}()
 
-	hv, vars, matched := a.tree.Match(r.Method, r.URL.Path)
+	// 先剥离伪静态后缀再匹配：/index/user/read.html 与 /index/user/read 等价。
+	// 这一步必须在路由查找之前，否则带后缀的 URL 永远匹配不到。
+	reqPath := a.normalizeRequestPath(r.URL.Path)
+
+	// deny_module_list 要在此之前生效：即便有人显式注册了
+	// /common/xxx，也不应该能从 URL 访问到（TP 里 common 就是不可路由的）。
+	if a.deniedByFirstSegment(reqPath) {
+		c.SetRouteVars(nil)
+		a.errs.Render(c, Abort(http.StatusNotFound, "module is not routable: "+reqPath))
+		return
+	}
+
+	hv, vars, matched := a.tree.Match(r.Method, reqPath)
 	h, _ := hv.(Handler)
 
 	if !matched || h == nil {
 		// 路径存在但方法不对 → 405；路径不存在 → 404
-		if allowed := a.tree.Allowed(r.URL.Path); len(allowed) > 0 {
+		if allowed := a.tree.Allowed(reqPath); len(allowed) > 0 {
 			resp := a.methodNotAllowed(r, allowed)
 			_ = resp.WriteTo(w)
 			return
 		}
-		h = a.miss
-		if h == nil {
-			h = func(c *Context) (any, error) {
-				return nil, Abort(http.StatusNotFound, "route not found: "+c.URL.Path)
+		// 显式路由没命中时，退回 ThinkPHP 的多模块解析：
+		// /index/user/read/id/1 → 注册键 /index/user/read + 参数 {id: "1"}
+		if mh, mvs, ok := a.moduleHandler(reqPath); ok {
+			h, vars = mh, mvs
+		} else {
+			h = a.miss
+			if h == nil {
+				h = func(c *Context) (any, error) {
+					return nil, Abort(http.StatusNotFound, "route not found: "+c.URL.Path)
+				}
 			}
 		}
 	}

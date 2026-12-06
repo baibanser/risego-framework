@@ -4,6 +4,26 @@ app:
   debug: true
   addr: 127.0.0.1:8000
 
+  # ── URL 约定（与 ThinkPHP 5.1 同名同义）──────────────────────────
+  # 伪静态后缀三态：
+  #   "html"      只认 .html（多个用 | 分隔，如 "html|shtml"）
+  #   ""          接受任意后缀（.html / .json / .xml 都会被剥离）
+  #   false       禁止伪静态，带后缀一律 404
+  url_html_suffix: html
+
+  # 多模块自动解析：/index/user/read/id/1 → app/index/controller 的 User.Read
+  app_multi_module: true
+  default_module: index
+  default_controller: Index
+  default_action: index
+
+  # 禁止通过 URL 访问的模块（common 是共享代码目录，不参与路由）
+  deny_module_list:
+    - common
+
+  # URL 大小写转换：true 时 /user_info 对应控制器 UserInfo
+  url_convert: true
+
 log:
   level: debug      # debug | info | warning | error
   json: false
