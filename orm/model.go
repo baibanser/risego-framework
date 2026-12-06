@@ -28,6 +28,7 @@ type Model[T any] struct {
 	appended  []string
 	with      []string
 	withCount []string
+	withAggs  []aggregate
 }
 
 // Of 创建绑定到某个模型的查询入口。
@@ -437,7 +438,7 @@ type withNode struct {
 
 // applyWith 批量预载关联（含嵌套）并统计条数。
 func (m *Model[T]) applyWith(rows []*T) error {
-	if len(m.with) == 0 && len(m.withCount) == 0 {
+	if len(m.with) == 0 && len(m.withCount) == 0 && len(m.withAggs) == 0 {
 		return nil
 	}
 
@@ -453,6 +454,11 @@ func (m *Model[T]) applyWith(rows []*T) error {
 	for _, name := range m.withCount {
 		if _, ok := mt.Relations[strings.ToLower(name)]; !ok {
 			return fmt.Errorf("orm: relation %q not found on %s", name, mt.Table)
+		}
+	}
+	for _, a := range m.withAggs {
+		if _, ok := mt.Relations[strings.ToLower(a.relation)]; !ok {
+			return fmt.Errorf("orm: relation %q not found on %s", a.relation, mt.Table)
 		}
 	}
 
@@ -476,7 +482,42 @@ func (m *Model[T]) applyWith(rows []*T) error {
 			return err
 		}
 	}
+
+	for _, a := range m.withAggs {
+		if err := aggregateNode(parents, a); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// aggregateNode 对一个关联做聚合并写回父对象。
+func aggregateNode(rows []any, a aggregate) error {
+	if len(rows) == 0 {
+		return nil
+	}
+
+	desc, _, err := relationOf(rows[0], strings.ToLower(a.relation))
+	if err != nil {
+		return err
+	}
+
+	ag, ok := desc.(aggregator)
+	if !ok {
+		return fmt.Errorf("orm: with%s(%q) is not supported for this relation type "+
+			"(only HasMany / BelongsToMany / HasManyThrough / MorphMany support aggregates)",
+			titleCase(a.fn), a.relation)
+	}
+	return ag.aggregateInto(rows, a)
+}
+
+// aggregator 是关联描述符的内部协议：批量聚合并写回父对象。
+//
+// 只有「一对多」形态的关联才有意义（HasMany / BelongsToMany /
+// HasManyThrough / MorphMany）；一对一与从属关联的聚合等同于取单条记录的
+// 那个字段，直接读预载结果更清楚，因此不实现该接口。
+type aggregator interface {
+	aggregateInto(parents []any, a aggregate) error
 }
 
 // parseWith 把 ["posts.comments", "profile"] 解析成树。

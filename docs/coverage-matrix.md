@@ -142,7 +142,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 |---|---|---|---|
 | `with($relation)` | `.With("posts")` / `.With("posts.comments")` | L0 | ✅ |
 | `withCount` | `.WithCount("posts")` | L0 | ✅ |
-| `withSum` / `withMax` / `withMin` / `withAvg` | — | L0 | ❌ |
+| `withSum` / `withMax` / `withMin` / `withAvg` | `.WithSum/WithMax/WithMin/WithAvg(rel, col)` | L0 | ✅ |
 | `withJoin` | 用 `.Join()` + `With()` | L2 | ⚠️ |
 | `withSearch` | — | L1 | ❌ （见 scope） |
 | `withAttr` | `.Hidden/Visible/Append` 部分覆盖 | L2 | ⚠️ |
@@ -344,8 +344,8 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 
 | 域 | 覆盖率 | 关键缺口 |
 |---|---|---|
-| 查询构造器 | ~90% | `withSum` 系、`OnConflict`、`WhereXor` |
-| ORM 模型 | ~90% | `scope`、`search`、`Collection` |
+| 查询构造器 | ~92% | `OnConflict`、`WhereXor` |
+| ORM 模型 | ~93% | `scope`、`search` 查询范围 |
 | 路由 | ~95% | 路由绑定 `bind`、路由别名 |
 | 请求/响应 | ~85% | `token`、请求缓存、Download |
 | 模板 | ~80% | 5 个标签（in/present/defined/assign/url）；不支持的表达式已改为报错 |
@@ -353,4 +353,4 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 横切 | ~95% | Trace 面板、慢 SQL 告警 |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL 约定 + 域名路由批次完成后）
+> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL + 域名路由 + 关联聚合批次完成后）

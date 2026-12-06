@@ -40,8 +40,9 @@ type Base struct {
 	visible  map[string]bool // 输出时只保留的列
 	appended []string        // 输出时追加的虚拟字段
 
-	relations map[string]any   // 预载/惰性加载的关联缓存
-	counts    map[string]int64 // WithCount 的统计结果
+	relations map[string]any     // 预载/惰性加载的关联缓存
+	counts    map[string]int64   // WithCount 的统计结果
+	aggs      map[string]float64 // WithSum/WithMax/WithMin/WithAvg 的结果
 }
 
 // SoftDeletes 嵌入后即获得软删除能力。
@@ -93,6 +94,50 @@ func (b *Base) setCount(name string, n int64) {
 // 两者同名会让 users[0].Count("posts") 看起来像「数一下用户」。
 func (b *Base) RelationCount(name string) int64 {
 	return b.counts[strings.ToLower(name)]
+}
+
+// setAgg 记录聚合结果（WithSum / WithMax / WithMin / WithAvg）。
+func (b *Base) setAgg(key string, v float64) {
+	if b.aggs == nil {
+		b.aggs = map[string]float64{}
+	}
+	b.aggs[key] = v
+}
+
+// RelationAgg 返回任意聚合结果，键为 `{关联}_{函数}_{字段}`。
+//
+//	u.RelationAgg("orders_sum_amount")
+func (b *Base) RelationAgg(key string) (float64, bool) {
+	v, ok := b.aggs[strings.ToLower(key)]
+	return v, ok
+}
+
+// RelationSum 返回 WithSum 的结果；未统计时为 0。
+//
+//	orm.Of[User](conn).WithSum("orders", "amount").Select()
+//	u.RelationSum("orders", "amount")
+func (b *Base) RelationSum(relation, column string) float64 {
+	return b.aggs[aggKeyOf(relation, "sum", column)]
+}
+
+// RelationMax 返回 WithMax 的结果。
+func (b *Base) RelationMax(relation, column string) float64 {
+	return b.aggs[aggKeyOf(relation, "max", column)]
+}
+
+// RelationMin 返回 WithMin 的结果。
+func (b *Base) RelationMin(relation, column string) float64 {
+	return b.aggs[aggKeyOf(relation, "min", column)]
+}
+
+// RelationAvg 返回 WithAvg 的结果。
+func (b *Base) RelationAvg(relation, column string) float64 {
+	return b.aggs[aggKeyOf(relation, "avg", column)]
+}
+
+// aggKeyOf 拼聚合键，与 aggregate.key() 保持一致。
+func aggKeyOf(relation, fn, column string) string {
+	return strings.ToLower(relation) + "_" + strings.ToLower(fn) + "_" + strings.ToLower(column)
 }
 
 // Exists 报告这条记录是否已存在于数据库。

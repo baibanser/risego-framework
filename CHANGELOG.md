@@ -33,6 +33,16 @@
 - `deny_module_list` 在路由匹配**之前**生效——即便显式注册了
   `/common/xxx` 也无法从 URL 访问（TP 里 common 本就不参与路由）
 
+#### 关联统计
+
+- **`WithSum` / `WithMax` / `WithMin` / `WithAvg`**：按关联聚合字段值，
+  结果写入 `{关联}_{函数}_{字段}`（如 `orders_sum_amount`），
+  `ToMap()` 自动输出，可用 `RelationSum/RelationMax/RelationMin/RelationAvg` 读取
+- 四种「一对多」形态都支持：`HasMany` 直接分组；`BelongsToMany` 与
+  `HasManyThrough` 会 join 中间表（少 join 一次会让结果偏大且难以察觉）；
+  `MorphMany` 带 type 过滤
+- 聚合列名做白名单校验——列名会拼进 SQL 的函数参数里，占位符救不了它
+
 #### 路由
 
 - **域名路由**（`app.Domain`）：同一进程按 Host 分发到不同路由表。

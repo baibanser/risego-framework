@@ -84,6 +84,12 @@ func (b *Base) ToMap() map[string]any {
 		out[name+"_count"] = n
 	}
 
+	// WithSum 系的聚合字段：orders_sum_amount / orders_max_amount …
+	// 键里已经带了函数与字段名，直接输出即可（与 TP 的命名一致）
+	for key, v := range b.aggs {
+		out[key] = v
+	}
+
 	// 虚拟字段：只有获取器、没有对应列。
 	//
 	// ThinkPHP 的 toArray() 会把 getStatusTextAttr 定义的 status_text 一并输出，
