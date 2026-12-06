@@ -149,6 +149,9 @@ func userDefinedConvention(name string) bool {
 	case "TableName", "BeforeInsert", "BeforeUpdate", "BeforeDelete",
 		"BeforeWrite", "AfterInsert", "AfterUpdate", "AfterDelete",
 		"GetNicknameAttr", "SetPasswordAttr", "Timestamps",
+		// 模型作者声明的全局范围方法：与 TableName 同类——矩阵里
+		// 写的是「你要提供什么」，框架只提供 WithoutGlobalScopes
+		"GlobalScopes",
 		"UserInfo", "UserName", "PostTitle":
 		return true
 	}

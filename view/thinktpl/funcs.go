@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,7 +48,57 @@ func FuncMap() template.FuncMap {
 		"is_present": isPresentOf,
 		"is_defined": isDefinedOf,
 		"str_eq":     strEqOf,
+
+		// {url} 标签的生成函数。路由表在框架层（thinktpl 不能反向
+		// import，否则循环依赖），所以走可注入的 builder。
+		"url": urlOf,
 	}
+}
+
+// ── URL 生成（{url} 标签的后端）─────────────────────────────────────
+
+// urlMu 保护 urlBuilder 的读写。
+var urlMu sync.RWMutex
+
+// urlBuilder 是 {url} 标签的路由生成函数，由框架层注入（app.URL 的适配）。
+//
+// 包级注入是刻意取舍：builder 必须绑定具体 App 的路由表，而 thinktpl
+// 是被 rise 依赖的底层包，不能反过来持有 App。多 App 并存的场景
+// （测试）后 Boot 的会覆盖前一个——与 rise.Default() 的语义一致。
+var urlBuilder func(name string, params map[string]any) string
+
+// SetURLBuilder 注入 {url} 标签的路由生成函数。框架 Boot 时自动调用，
+// 独立使用 thinktpl 时可手动注入自己的实现。
+func SetURLBuilder(f func(name string, params map[string]any) string) {
+	urlMu.Lock()
+	defer urlMu.Unlock()
+	urlBuilder = f
+}
+
+// urlOf 实现 {url} 标签：按命名路由生成地址。
+//
+// 编译产物形如 {{url "post.read" "id" $id "tab" "info"}}，
+// rest 是交替的 key/value。builder 未注入或参数不成对时返回空串——
+// 模板是展示层，链接生成不出来宁可输出空，不要 500。
+func urlOf(name string, rest ...any) string {
+	urlMu.RLock()
+	f := urlBuilder
+	urlMu.RUnlock()
+	if f == nil {
+		return ""
+	}
+
+	var params map[string]any
+	if len(rest) > 0 {
+		if len(rest)%2 != 0 {
+			return ""
+		}
+		params = make(map[string]any, len(rest)/2)
+		for i := 0; i < len(rest); i += 2 {
+			params[strOf(rest[i])] = rest[i+1]
+		}
+	}
+	return f(name, params)
 }
 
 // sliceOf 实现 slice v start [end]，越界时自动截断到合法范围。

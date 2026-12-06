@@ -175,6 +175,10 @@ func (a *App) View() *thinktpl.Engine {
 		if a.viewEng == nil {
 			a.viewEng = thinktpl.New(a.Config().String("view.dir", "view"))
 		}
+		// 未 Boot 就渲染模板（测试/极简场景）时也要能生成 {url}
+		thinktpl.SetURLBuilder(func(name string, params map[string]any) string {
+			return a.URL(name, params)
+		})
 	})
 	return a.viewEng
 }
@@ -609,6 +613,12 @@ func (a *App) Boot(opts ...Option) error {
 	ve := thinktpl.New(resolveDir(o.basePath, cfg.String("view.dir", "view")))
 	ve.SetDev(a.debug) // 调试模式下改模板立即生效
 	a.viewEng = ve
+
+	// {url} 标签的路由生成绑定本 App 的路由表。thinktpl 不能反向
+	// import rise，只能由框架注入；多 App 并存时后 Boot 的覆盖前一个。
+	thinktpl.SetURLBuilder(func(name string, params map[string]any) string {
+		return a.URL(name, params)
+	})
 
 	a.booted.Store(true)
 	SetDefault(a)

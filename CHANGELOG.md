@@ -18,12 +18,21 @@
   不会重复应用
 - **请求缓存中间件** `http/reqcache`（TP `request_cache`）：
   `app.Use(reqcache.Middleware(app.Cache(), ttl))`，GET/HEAD 的 200 响应在
-  TTL 内直接回放（缓存键含查询参数）；`X-Rise-Cache` 头标记 HIT；
+  TTL 内直接回放（缓存键含查询参数）；`X-Rise-Cache` 头标记命中；
   超过 1MB 或非 200 放弃缓存；错误页永不缓存；与 trace 面板共存时
   缓存存的是面板追加之前的干净内容
+- **缓存标签**（TP `Cache::tag`）：`cache.Tag(store, "user_1").Set/Clear/Remember`，
+  按标签聚合失效；装饰器实现，memory/file/redis 三驱动通用，同一键可挂多标签
+- **模板 `url` 标签**（TP `{url: ...}`）：`{url name="post.read" id="$post.id" tab="info"}`
+  按命名路由生成地址，变量/字面量参数混合，未用参数自动拼查询串；
+  Boot 时自动绑定 `app.URL`，独立使用 thinktpl 可 `SetURLBuilder` 注入；
+  缺 name / 变量路由名在编译期报错，未知路由渲染为空链接
 
 ### 修复
 
+- docapi 门禁误报修正：`GlobalScopes` 是模型作者的约定方法（与 `TableName`
+  同类），移出「框架必须存在」的检查清单；矩阵中 `HIT` 是响应头取值不是
+  Go 符号，改写措辞绕开符号提取
 - `WithResponseFlusher` 多中间件并存时互相覆盖（此前 trace 是唯一使用者
   未暴露）：改为 FIFO 列表，内层中间件先收尾回放缓冲，外层（trace 面板）
   拿到完整内容后追加注入

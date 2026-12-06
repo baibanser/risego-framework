@@ -2,6 +2,7 @@ package thinktpl
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -19,6 +20,7 @@ var knownTags = map[string]bool{
 	"include": true, "literal": true,
 	"switch": true, "case": true, "default": true,
 	"block": true, "extend": true, "for": true,
+	"url": true,
 }
 
 // openTag 处理开始标签。body 是原始内容（未 trim），未知标签需原样写回。
@@ -60,6 +62,8 @@ func (c *Compiler) openTag(body string) {
 		c.fail("{switch} 尚未支持")
 	case "for":
 		c.tagFor(attrs)
+	case "url":
+		c.tagURL(body)
 	case "block", "extend":
 		c.fail("标签 {%s} 尚未支持", name)
 	default:
@@ -368,6 +372,59 @@ func (c *Compiler) tagInclude(attrs map[string]string) {
 }
 
 // ── 标签解析 ────────────────────────────────────────────────────────
+
+// tagURL 实现 {url} 标签：按命名路由生成地址。
+//
+//	{url name="post.read"}
+//	{url name="post.read" id="$post.id" tab="info"}
+//
+// name 之外的属性全部作为路由参数：`$` 开头是变量（编译期取值），
+// 其余一律是字符串字面量。未在路由里用掉的参数会拼成查询串
+// （与 rise.URL 的行为一致）。
+//
+// 编译产物形如 {{url "post.read" "id" $post.id "tab" "info"}}；
+// 路由生成走注入的 builder（funcs.go），未注入时渲染为空串。
+func (c *Compiler) tagURL(body string) {
+	_, attrs := parseTag(strings.TrimSpace(body))
+
+	rawName := attrs["name"]
+	if rawName == "" {
+		c.fail("{url} 缺少 name 属性（路由名）")
+		return
+	}
+	if strings.HasPrefix(rawName, "$") {
+		// 动态路由名意味着路由表在运行期才能确定，编译期的
+		// 「路由名拼错」检查全被绕开，静默空串会让链接消失得
+		// 无声无息——TP 的 {url: $var} 也极少见，不支持更稳。
+		c.fail("{url} 的 name 必须是字面量，不支持变量 %q", rawName)
+		return
+	}
+
+	args := make([]string, 0, len(attrs)*2)
+	args = append(args, strconv.Quote(rawName))
+
+	for k, v := range attrs {
+		if k == "name" {
+			continue
+		}
+
+		args = append(args, strconv.Quote(k))
+
+		if strings.HasPrefix(v, "$") {
+			// 变量参数：走作用域解析（循环变量 / 根数据都支持）。
+			// valueExpr 对复合路径产出 get 调用，Go 模板里函数作为
+			// 实参必须带括号，否则裸 get 会被当零参调用报错。
+			args = append(args, "("+c.valueExpr(v[1:])+")")
+			continue
+		}
+		// 其余一律字符串字面量。不做 argExpr 的「裸词当标识符」
+		// 分支——URL 参数写 tab=info 的人想要的是字符串 "info"，
+		// 编译成未定义标识符只会得到一个模板解析错误。
+		args = append(args, strconv.Quote(v))
+	}
+
+	c.emit("{{url " + strings.Join(args, " ") + "}}")
+}
 
 // parseTag 拆出标签名与属性。
 func parseTag(body string) (string, map[string]string) {

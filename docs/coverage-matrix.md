@@ -242,7 +242,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `fetch/assign` | 同名 | `c.View(name, data)`（无 assign，直接传） | ⚠️ |
 | `validate()` | 同名 | `c.Validate(rules, scene)` | ✅ |
 | 表单令牌 `token/checkToken` | 同名 | — | ❌ |
-| 请求缓存 `cache(ttl)` | 同名 | `reqcache.Middleware(store, ttl)`：GET/HEAD 响应缓存，`X-Rise-Cache: HIT` 标记 | ✅ |
+| 请求缓存 `cache(ttl)` | 同名 | `reqcache.Middleware(store, ttl)`：GET/HEAD 响应缓存，`X-Rise-Cache` 头标记命中（值 HIT） | ✅ |
 | JSON/Text/HTML/Download | 同名 | `rise.JSON/Text/HTML/Download` | ✅ |
 
 ---
@@ -274,7 +274,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `assign` | 同 | — | 🔵 数据应在控制器准备 |
 | `load/import/css/js` | 同 | — | 🔵 用原生 `<link>` / `<script>` |
 | `php` | 同 | — | 🔵 安全隐患，ADR 明确不做 |
-| `url` | 同 | — | ❌ （反查用 `app.URL()`，可在控制器传入） |
+| `url` | 同 | `{url name="post.read" id="$post.id" tab="info"}`，编译成 `url` 模板函数走注入的 builder（Boot 时绑 `app.URL`） | ✅ |
 | 自定义标签库 | `taglib` | — | ❌ |
 
 ---
@@ -305,7 +305,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 |---|---|---|
 | cache | memory/file/redis、`Get/Set/Delete/Has/Clear/Increment` | ✅ |
 | cache | `Remember`（读缓存回源） | ✅ |
-| cache | `Tag`（标签批量失效） | ❌ |
+| cache | `Tag`（标签批量失效）：`cache.Tag(store, "tag").Set/Clear/Remember`，装饰器实现跨三驱动 | ✅ |
 | session | memory/file/redis、`Get/Set/Delete/Clear/Destroy` | ✅ |
 | session | `Flash`/`GetFlash`/`AllFlash`/`Reflash`/`HasFlash` | ✅ |
 | cookie | `http/cookie`：签名（HMAC-SHA256）、`Value/Forever/Delete/Get`、常量时间比较 | ✅ |
@@ -351,9 +351,9 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | ORM 模型 | ~99% | 事件钩子细节 |
 | 路由 | ~97% | 路由绑定 `bind`、路由别名 |
 | 请求/响应 | ~92% | `token` |
-| 模板 | ~93% | `assign`（数据应在控制器准备）、`url`（用命名路由）、自定义标签库 |
+| 模板 | ~95% | `assign`（数据应在控制器准备）、自定义标签库 |
 | 验证器 | ~96% | `token` |
-| 横切 | ~99% | cache `Tag`、pprof |
+| 横切 | ~99% | pprof |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（v0.2.1 后第二批次：ORM 全局查询范围、请求缓存中间件）
+> 本表最后更新：2026-12-06（v0.2.1 后第三批次：cache Tag 标签失效、模板 url 标签）
