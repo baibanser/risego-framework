@@ -320,7 +320,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | log | 慢 SQL 告警（`db/instrument` Observer + `database.slow_threshold`） | ✅ |
 | exception | 调试错误页 | ✅ |
 | exception | Trace 面板（开发期 HTML 浮层，`trace.Middleware`） | ✅ |
-| exception | pprof | ❌ |
+| exception | pprof（`http/pprof.Middleware`，`/debug/pprof/*`，默认关闭） | ✅ |
 
 ---
 
@@ -347,13 +347,13 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 
 | 域 | 覆盖率 | 关键缺口 |
 |---|---|---|
-| 查询构造器 | ~95% | `WhereXor`、`replace` 插入 |
+| 查询构造器 | ~96% | `replace` 插入 |
 | ORM 模型 | ~99% | 事件钩子细节 |
 | 路由 | ~97% | 路由绑定 `bind`、路由别名 |
 | 请求/响应 | ~96% | — |
 | 模板 | ~96% | `assign`（数据应在控制器准备）、自定义标签库 |
 | 验证器 | ~98% | — |
-| 横切 | ~99% | pprof |
+| 横切 | ~99% | — |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（v0.2.1 后第四批次：CSRF 表单令牌——中间件/验证器规则/模板标签/视图注入）
+> 本表最后更新：2026-12-07（第五批次：CSRF 表单令牌；第六批次：WhereXor、pprof）

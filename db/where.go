@@ -247,6 +247,15 @@ func (c *Cond) WhereOr(field any, args ...any) *Cond {
 	return c
 }
 
+// WhereXor 追加 XOR 条件（对应 TP 的 whereXor）。
+//
+// PostgreSQL 的 XOR 在表达式层面可用 ^ 或 <>，但这里是语句级的
+// 条件连接词（a XOR b），与 AND/OR 同位，直接透传给渲染层。
+func (c *Cond) WhereXor(field any, args ...any) *Cond {
+	c.add("XOR", field, args...)
+	return c
+}
+
 // WhereRaw 追加原生条件。
 func (c *Cond) WhereRaw(sql string, args ...any) *Cond {
 	c.exprs = append(c.exprs, Expr{Logic: "AND", Kind: KindRaw, Raw: sql, Args: args})

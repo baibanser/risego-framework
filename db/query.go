@@ -188,6 +188,11 @@ func (q *Query) WhereOr(field any, args ...any) *Query {
 	return q.addWhere("OR", field, args...)
 }
 
+// WhereXor 添加 XOR 条件（对应 TP 的 whereXor）。
+func (q *Query) WhereXor(field any, args ...any) *Query {
+	return q.addWhere("XOR", field, args...)
+}
+
 // WhereGroup 用括号包裹一组条件。
 //
 //	q.WhereGroup(func(g *db.Cond) {

@@ -70,6 +70,12 @@ func TestWhereParsing(t *testing.T) {
 			args: []any{1, 2},
 		},
 		{
+			name: "WhereXor 顶层连接",
+			call: func(q *db.Query) *db.Query { return q.Where("a", 1).WhereXor("b", 2) },
+			sql:  `SELECT * FROM "user" WHERE "a" = $1 XOR "b" = $2`,
+			args: []any{1, 2},
+		},
+		{
 			name: "BETWEEN",
 			call: func(q *db.Query) *db.Query { return q.WhereBetween("created_at", "2026-01-01", "2026-02-01") },
 			sql:  `SELECT * FROM "user" WHERE "created_at" BETWEEN $1 AND $2`,

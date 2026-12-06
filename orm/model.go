@@ -92,6 +92,13 @@ func (m *Model[T]) WhereOr(field any, args ...any) *Model[T] {
 	return &n
 }
 
+// WhereXor 添加 XOR 条件（对应 TP 的 whereXor）。
+func (m *Model[T]) WhereXor(field any, args ...any) *Model[T] {
+	n := *m
+	n.q = m.q.WhereXor(field, args...)
+	return &n
+}
+
 // WhereIn 添加 IN 条件。
 func (m *Model[T]) WhereIn(field string, values any) *Model[T] {
 	n := *m

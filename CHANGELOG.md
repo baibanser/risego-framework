@@ -27,6 +27,11 @@
   按命名路由生成地址，变量/字面量参数混合，未用参数自动拼查询串；
   Boot 时自动绑定 `app.URL`，独立使用 thinktpl 可 `SetURLBuilder` 注入；
   缺 name / 变量路由名在编译期报错，未知路由渲染为空链接
+- **`WhereXor` 查询条件**（TP `whereXor`）：`db.Query` / `db.Cond` / ORM 模型
+  三层同形，`Where("a",1).WhereXor("b",2)` 生成 `a = $1 XOR b = $2`
+- **pprof 诊断端点** `http/pprof`：`Middleware(Options{Enabled})` 挂载
+  `/debug/pprof/*`（CPU/heap/goroutine/trace 等），默认关闭；
+  处理器来自标准库 net/http/pprof，命中后走官方短路通道
 - **CSRF 表单令牌**（TP `token`/`checkToken`）：`http/csrf` 包三件套——
   `csrf.Middleware()` 全站防护（非幂等请求统一校验，失败 403 短路，
   支持 `X-CSRF-Token` 请求头供 Ajax/JSON）；验证器 `token` 规则
