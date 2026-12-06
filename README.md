@@ -24,6 +24,7 @@
 | 文档 | 内容 |
 |---|---|
 | [指南](docs/guide/README.md) | 四篇入门：项目结构 / 数据与关联 / 事务与并发 / 登录与中间件 |
+| [配置参考](docs/configuration.md) | 全部配置键权威清单：键名 / 类型 / 默认值 / 环境变量映射 |
 | [从 ThinkPHP 迁移](docs/migration-guide.md) | 逐条对照 + 五处思维转变 + 检查清单 |
 | [基准数据](docs/benchmarks.md) | 路由/调度/全链路，以及如何解读 |
 | [参与开发](CONTRIBUTING.md) | 环境、测试约定、代码约定 |

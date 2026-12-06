@@ -10,6 +10,7 @@
 ├── app/                        # 业务代码
 │   └── index/controller/       # 默认模块的控制器
 ├── config/                     # 配置（YAML，可用环境变量覆盖）
+├── lang/zh-cn.yaml             # 多语言包（config/lang.yaml 里选目录与默认语言）
 ├── route/web.go                # 路由注册
 └── runtime/log/                # 运行日志（自动生成）
 ```
@@ -135,6 +136,7 @@ s.Set("uid", 1)
 
 ## 配置
 
-- 配置文件：`config/*.yaml`
+- 配置文件：`config/*.yaml`（含 `lang.yaml` 多语言开关，语言包在 `lang/` 目录）
 - 环境变量覆盖：`APP_DEBUG`、`DATABASE_HOST` 这类大写下划线形式
 - 只覆盖「配置里已存在」的键——拼错变量名不会悄悄新增配置
+- 全部配置键的权威清单（键名/类型/默认值）：框架仓库 `docs/configuration.md`

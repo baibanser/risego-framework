@@ -1,0 +1,10 @@
+# 多语言（对应 ThinkPHP 的 Lang 门面）。
+#
+# 语言包放在项目根的 lang/ 目录（见 lang/zh-cn.yaml 示例），
+# 按文件名识别语言：zh-cn.yaml → zh-cn，en-us.yaml → en-us。
+# 控制器里用 app.Lang().T("welcome") 或注入的 Translator 翻译。
+#
+# 目录不存在时静默跳过——只用中文、不建 lang 目录完全正常。
+lang:
+  dir: lang             # 语言包目录（相对项目根）
+  default: zh-cn        # 默认语言与回退语言（找不到键时回退到这里）

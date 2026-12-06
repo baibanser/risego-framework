@@ -25,6 +25,23 @@ session:
   secure: false         # HTTPS 环境改成 true
 ```
 
+### 签名 Cookie（防篡改）
+
+会话 Cookie 由框架管理；业务上需要自己种 Cookie 时（「记住主题」「记住搜索条件」），
+用签名 Cookie——值带 HMAC 校验，客户端改动整块作废：
+
+```go
+c.SetCookie("theme", "dark", cookie.MaxAge(30*24*time.Hour))
+
+v, ok := c.Cookie("theme")   // ok=false 表示不存在或校验失败
+c.DeleteCookie("theme")
+```
+
+签名密钥是 `app.key`（环境变量 `APP_KEY` 兜底），`openssl rand -base64 32` 生成。
+不足 32 字节启动直接失败；**不配置则 Cookie 不签名并启动告警**——生产环境必须配。
+路径/域名等默认值在 `config/app.yaml` 的 `cookie.*` 段调整。
+
+
 ## 4.2 中间件签名
 
 ```go
@@ -118,9 +135,12 @@ if err := v.Check(ctx.All(), "login"); err != nil {
 
 框架目前没有内置：
 
-- **CSRF token**。表单跨站伪造需要自己加：生成 token 存会话、渲染到表单隐藏域、提交时比对。
 - **限流**。登录接口应该加，否则可以被暴力破解。
 - **权限（不只是认证）**。`RequireAdmin` 只判断「登录了吗」，不判断「能不能看这个订单」。
+
+CSRF 已经内置（`http/csrf` 包）：`app.Use(csrf.Middleware())` 全站校验非幂等请求，
+模板里 `{token}` 自动输出隐藏域，Ajax 走 `X-CSRF-Token` 请求头。
+令牌在会话内保持稳定（Django 做法），轮换时机用 `csrf.Refresh` 显式控制。
 
 这三样都不难写，但需要按业务定制，框架给一个半成品反而不好用。真要做的时候：
 

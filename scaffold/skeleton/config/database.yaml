@@ -4,9 +4,23 @@ database:
   database: postgres    # 改成你的库名（先用 postgres 保证 /db/ping 能通）
   username: postgres
   password: ""
+
+  # ── 连接串（优先级最高）──────────────────────────────────────
+  # 配置了 dsn 就忽略上面的 host/port/database/username/password，
+  # 用于需要 SSL、特殊参数的场景。生产环境推荐整串注入：
+  #   postgres://user:pass@host:5432/db?sslmode=require
+  # 环境变量 DATABASE_DSN=... 同样生效（但 yaml 里必须保留 dsn: 这个键）。
+  # dsn: ""
+
+  # 连接后使用的 schema（search_path）。留空用服务端默认（通常是 public）。
+  # schema: app
+
+  # ── 连接池 ──────────────────────────────────────────────────
   pool:
-    max: 20
-    min: 2
+    max: 20             # 最大连接数。Web 服务的经验值 ≈ 核数 × 4，别一上来开几百
+    min: 2              # 最小保持连接，避免突发请求时冷启动建连
+    # max_lifetime: 1h  # 连接最长寿命。PG 有 pgbouncer/防火墙空闲断连时设置
+    # max_idle_time: 10m # 空闲连接最长保留时间。低流量服务可设小些回收连接
 
   # ── SQL 观测 ────────────────────────────────────────────────────
   # 慢 SQL 阈值：超过就记一条 WARN 日志（含表名、耗时、参数个数）。

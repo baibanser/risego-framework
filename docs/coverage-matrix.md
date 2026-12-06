@@ -244,6 +244,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `validate()` | 同名 | `c.Validate(rules, scene)` | ✅ |
 | 表单令牌 `token/checkToken` | 同名 | `csrf.Middleware()` 全站防护（失败 403）；验证器 `token` 规则 + `c.Validate` 自动接线；`{token}` 模板标签 + `c.View` 自动注入令牌；`csrf.Refresh` 显式轮换。令牌会话内稳定（Django 式，TP 5.1 每次重建会互踢多标签页，刻意不同） | ✅ |
 | 请求缓存 `cache(ttl)` | 同名 | `reqcache.Middleware(store, ttl)`：GET/HEAD 响应缓存，`X-Rise-Cache` 头标记命中（值 HIT） | ✅ |
+| 签名 Cookie `cookie('name')` | 同名 | `c.Cookie(name)`（验签）/ `c.SetCookie(name, v)` / `c.DeleteCookie(name)` / `c.CookieJar()`；密钥 `app.key`（环境变量 `APP_KEY` 兜底），Boot 弱密钥拒绝启动、未配置告警降级为不签名；`cookie.path/domain/secure/samesite` 可配 | ✅ |
 | JSON/Text/HTML/Download | 同名 | `rise.JSON/Text/HTML/Download` | ✅ |
 
 ---
@@ -320,7 +321,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | log | 分级、按日分文件、JSON、`With` | ✅ |
 | log | 慢 SQL 告警（`db/instrument` Observer + `database.slow_threshold`） | ✅ |
 | exception | 调试错误页 | ✅ |
-| exception | Trace 面板（开发期 HTML 浮层，`trace.Middleware`） | ✅ |
+| exception | Trace 面板（开发期 HTML 浮层，`trace.Middleware`） | ✅ **框架约定**：`app.trace: true` + debug 时 Boot 自动挂载（应用需 blank import `rise/trace`；未导入或非 debug 有启动告警）。面板默认只显示表名，`database.log_sql: true` 时显示 SQL 原文（与日志联动） |
 | exception | pprof（`http/pprof.Middleware`，`/debug/pprof/*`，默认关闭） | ✅ |
 
 ---

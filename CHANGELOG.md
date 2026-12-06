@@ -5,6 +5,41 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **脚手架配置可见性补齐**：`rise new` 生成的项目新增 `config/lang.yaml`
+  与 `lang/zh-cn.yaml` 多语言骨架（此前 lang 能力完全隐形）；
+  `config/database.yaml` 补齐 `dsn`/`schema`/连接池四项的注释说明；
+  README 目录树与配置节同步更新。
+- **新增 `docs/configuration.md` 配置参考**：全部配置键的权威清单
+  （键名/类型/默认值/语义），含环境变量映射规则与
+  「env 只覆盖 yaml 已存在键」的 footgun 说明；
+  如实标注三个预留未消费键（`empty_controller`/`url_route_must`/`url_common_param`）。
+- **`database.log_sql` 联动 Trace 面板**：自动挂载的面板默认只显示表名，
+  `database.log_sql: true` 时同时驱动「日志附全文」与「面板显示 SQL 原文」，
+  一个键管一个语义。指南（01/04 章）补 Trace 面板与签名 Cookie 用法，
+  并修正 4.7 节过时的「CSRF 未内置」表述。
+
+## [Unreleased]
+
+### 新增
+
+- **Trace 面板升格为框架约定**：`config/app.yaml` 写 `trace: true`（且 debug 模式）
+  时 `Boot` 自动挂载面板，业务代码不再手工 `app.Use(trace.Middleware(...))`。
+  应用需 blank import 启用能力：`import _ "github.com/baibanser/risego-framework/trace"`；
+  开了配置但未导入、或非 debug 模式开启时，启动日志给出相应告警。
+  脚手架（`rise new`）与全部示例已改为配置驱动。
+- **签名 Cookie 接线**（此前 `http/cookie` 包无任何调用方）：
+  新增 `c.Cookie(name)`（验签读取）/ `c.SetCookie(name, v)` / `c.DeleteCookie(name)` /
+  `c.CookieJar()`，对应 TP 的 `cookie()` 门面。密钥走 `app.key` 配置，
+  环境变量 `APP_KEY` 兜底（显式读取，不依赖 yaml 里是否预留键位）；
+  密钥不足 32 字节启动直接失败，未配置时告警并降级为不签名；
+  `cookie.path/domain/secure/samesite` 可配。`.env.example` 已加入 `APP_KEY`。
+- **SQL 观测到 Trace 面板的全链路打通**：`db/instrument` 新增 ctx 携带的
+  `Sink` 接口，驱动观测钩子全量转发 SQL 到面板收集器；观测钩子改为始终
+  安装（阈值只门控慢日志）；`orm.Base` 携带查询 ctx——Save/Delete 写路径
+  的 SQL 同样进面板；查询必须带请求 ctx（`WithContext`）才会出现在面板里。
+
 ## [0.3.0] - 2026-12-07
 
 ### 新增

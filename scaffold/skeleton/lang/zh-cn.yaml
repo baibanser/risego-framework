@@ -1,0 +1,7 @@
+# 语言包示例：文件名（去掉扩展名）就是语言标识。
+# 键用点分层，值支持 Go 文本模板参数：{{.name}}
+welcome: 欢迎
+user:
+  login: 登录
+  logout: 退出
+  not_found: 用户 {{.name}} 不存在

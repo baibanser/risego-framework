@@ -85,6 +85,24 @@ addr := ctx.Config().String("app.addr", "0.0.0.0:8000")   // 带默认值
 max  := ctx.Config().Int("database.pool.max", 20)
 ```
 
+全部配置键的权威清单（键名/类型/默认值/环境变量映射）在
+[`docs/configuration.md`](../configuration.md)，查配置先去那里。
+
+### Trace 面板：一行配置开启
+
+`config/app.yaml` 写 `trace: true`（debug 模式下）即可在页面底部得到
+请求耗时 / SQL 条数与原文 / 命中的路由面板，业务代码零接线：
+
+```yaml
+app:
+  debug: true
+  trace: true     # 生产环境（env=production）强制 debug=false，面板自动失效
+```
+
+默认只显示表名和耗时；要在面板里看 SQL 原文（开发期推荐），把
+`database.log_sql` 打开。面板是 Trace 中间件的自动挂载，手动控制
+（自定义采样、只对部分路由开）时仍可自己 `app.Use(trace.Middleware(...))`。
+
 ## 1.4 路由：显式声明，没有魔术
 
 ```go
