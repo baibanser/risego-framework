@@ -10,7 +10,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 
 GO ?= go
 
-.PHONY: all test race cover lint fmt fmt-check vet staticcheck bench build smoke clean \
+.PHONY: all test race cover lint fmt fmt-check vet staticcheck doc bench build smoke clean \
         s1 s2 s3 s4
 
 all: lint test
@@ -25,7 +25,7 @@ cover:
 	$(GO) test -coverprofile=coverage.out ./... >/dev/null
 	$(GO) tool cover -func=coverage.out | tail -1
 
-lint: fmt-check vet staticcheck
+lint: fmt-check vet staticcheck doc
 
 fmt:
 	gofmt -l -w .
@@ -44,6 +44,10 @@ vet:
 
 staticcheck:
 	$(GO) run honnef.co/go/tools/cmd/staticcheck@latest ./...
+
+# 导出符号必须有文档注释（pkg.go.dev 上缺注释很不专业）
+doc:
+	$(GO) run ./tools/doccheck
 
 bench:
 	$(GO) test -run=XXX -bench=. -benchmem ./...

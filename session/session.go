@@ -28,9 +28,9 @@ type Store interface {
 
 // 默认参数。
 const (
-	DefaultCookie = "RISE_SESSION"
-	DefaultTTL    = 2 * time.Hour
-	idLength      = 32 // hex 字符数
+	DefaultCookie = "RISE_SESSION" // 会话 Cookie 名，可被 session.cookie 覆盖
+	DefaultTTL    = 2 * time.Hour  // 会话有效期，可被 session.ttl 覆盖
+	idLength      = 32             // hex 字符数
 )
 
 // Options 是会话管理器的配置。

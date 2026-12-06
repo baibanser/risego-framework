@@ -26,18 +26,19 @@ type Level int8
 // 级别常量加 Level 前缀：Go 不支持同名常量与函数共存，
 // 而 log.Error(...) 这种短名更符合日常书写习惯。
 const (
-	LevelDebug Level = iota
-	LevelInfo
-	LevelNotice
-	LevelWarning
-	LevelError
-	LevelCritical
-	LevelAlert
-	LevelEmergency
+	LevelDebug     Level = iota // 调试细节，生产环境关闭
+	LevelInfo                   // 正常业务流程
+	LevelNotice                 // 需要留意但不影响运行
+	LevelWarning                // 可恢复的异常
+	LevelError                  // 请求失败，需要处理
+	LevelCritical               // 组件不可用
+	LevelAlert                  // 必须立刻介入
+	LevelEmergency              // 系统不可用
 )
 
 var levelNames = [...]string{"debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"}
 
+// String 返回级别名（debug / info / ...），未知级别返回 "unknown"。
 func (l Level) String() string {
 	if int(l) < len(levelNames) && l >= 0 {
 		return levelNames[l]

@@ -85,6 +85,12 @@
 - `Base.OrmConn` → `Base.Conn`
 - 删除未使用的 `NewResponse`
 
+### 文档
+
+- 补齐全部导出符号的文档注释（3 个包注释 + 枚举常量 + 接口实现方法）
+- 9 个可执行的 `Example`（根包 / db / orm），由 `go test` 验证输出，不会随代码变化而腐烂
+- `tools/doccheck`：导出符号缺注释时 CI 失败（`make doc`）
+
 ### 已知限制
 
 - 查询范围（`scope`）、缓存标签、会话 flash、表单令牌未实现

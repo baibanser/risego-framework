@@ -71,6 +71,7 @@ type ValidationError struct {
 	Message string
 }
 
+// Error 返回带字段别名的提示语，例如「用户名不能为空」。
 func (e *ValidationError) Error() string { return e.Message }
 
 // Check 按规则校验数据，返回第一条错误（与 TP 行为一致）。

@@ -8,13 +8,13 @@ import (
 // TimeRule 是 WhereTime 支持的时间范围。
 type TimeRule string
 
-// 支持的时间范围。
+// 支持的时间范围。都以数据库时区的 now() 为基准，生成半开区间（能用上索引）。
 const (
-	TimeToday     TimeRule = "today"
-	TimeYesterday TimeRule = "yesterday"
-	TimeWeek      TimeRule = "week"
-	TimeMonth     TimeRule = "month"
-	TimeYear      TimeRule = "year"
+	TimeToday     TimeRule = "today"     // 今天 00:00 至明日 00:00
+	TimeYesterday TimeRule = "yesterday" // 昨日 00:00 至今日 00:00
+	TimeWeek      TimeRule = "week"      // 本周一 00:00 起 7 天
+	TimeMonth     TimeRule = "month"     // 本月 1 日 00:00 起
+	TimeYear      TimeRule = "year"      // 今年 1 月 1 日 00:00 起
 )
 
 // Grammar 收敛所有数据库方言差异。

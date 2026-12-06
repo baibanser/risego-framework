@@ -105,6 +105,11 @@ jobs:
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
 
+      # 导出符号必须有文档注释：pkg.go.dev 上缺注释的包很不专业，
+      # 而这是用户 go get 之后第一眼看到的东西。
+      - name: doccheck
+        run: go run ./tools/doccheck
+
   examples:
     name: Examples
     runs-on: ubuntu-latest

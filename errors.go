@@ -14,6 +14,7 @@ type HttpError struct {
 	Err  error
 }
 
+// Error 实现 error 接口。有 Err 时一并拼上，便于日志里看到根因。
 func (e *HttpError) Error() string {
 	if e.Err != nil {
 		return fmt.Sprintf("%s: %v", e.Msg, e.Err)
@@ -24,6 +25,7 @@ func (e *HttpError) Error() string {
 	return e.Msg
 }
 
+// Unwrap 支持 errors.Is / errors.As 沿着 Err 继续查找。
 func (e *HttpError) Unwrap() error { return e.Err }
 
 // StatusOf 把 error 映射为 HTTP 状态码与消息。

@@ -9,11 +9,11 @@ import (
 
 // 与 ThinkPHP 的 default_return_type 对应的内容类型常量。
 const (
-	TypeJSON = "application/json; charset=utf-8"
-	TypeHTML = "text/html; charset=utf-8"
-	TypeText = "text/plain; charset=utf-8"
-	TypeXML  = "application/xml; charset=utf-8"
-	TypeBin  = "application/octet-stream"
+	TypeJSON = "application/json; charset=utf-8" // map / slice / struct 的默认输出
+	TypeHTML = "text/html; charset=utf-8"        // string 与 template.HTML
+	TypeText = "text/plain; charset=utf-8"       // ctx.Text() 与 plain 文本
+	TypeXML  = "application/xml; charset=utf-8"  // 需要 XML 输出时显式设置
+	TypeBin  = "application/octet-stream"        // []byte 与 io.Reader
 )
 
 // Response 是框架统一的响应载体，控制器可显式返回它来接管状态码与响应头。

@@ -11,8 +11,8 @@ import (
 
 // 支持的转换类型（对应 ThinkPHP 模型的 $type 属性）。
 const (
-	CastJSON      = "json"
-	CastArray     = "array"
+	CastJSON      = "json"      // jsonb / text ↔ map、slice、struct
+	CastArray     = "array"     // 逗号分隔的 text ↔ []string
 	CastTimestamp = "timestamp" // 数据库存 Unix 秒
 	CastDatetime  = "datetime"  // 数据库存 "2006-01-02 15:04:05"
 	CastBool      = "bool"      // 数据库存 0/1

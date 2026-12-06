@@ -21,13 +21,13 @@ type RelationKind string
 
 // 支持的关联类型。
 const (
-	KindHasOne         RelationKind = "has_one"
-	KindHasMany        RelationKind = "has_many"
-	KindBelongsTo      RelationKind = "belongs_to"
-	KindBelongsToMany  RelationKind = "belongs_to_many"
-	KindHasManyThrough RelationKind = "has_many_through"
-	KindMorphOne       RelationKind = "morph_one"
-	KindMorphMany      RelationKind = "morph_many"
+	KindHasOne         RelationKind = "has_one"          // 父表主键 ← 子表外键，取一条
+	KindHasMany        RelationKind = "has_many"         // 父表主键 ← 子表外键，取多条
+	KindBelongsTo      RelationKind = "belongs_to"       // 父表外键 → 对端表主键
+	KindBelongsToMany  RelationKind = "belongs_to_many"  // 经中间表，多对多
+	KindHasManyThrough RelationKind = "has_many_through" // 经中间模型，远程一对多
+	KindMorphOne       RelationKind = "morph_one"        // 多态：xxx_id + xxx_type，取一条
+	KindMorphMany      RelationKind = "morph_many"       // 多态：xxx_id + xxx_type，取多条
 )
 
 // relationCore 是所有关联描述符的公共部分。
