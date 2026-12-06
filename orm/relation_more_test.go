@@ -343,10 +343,10 @@ func TestWithCount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := users[0].Count("posts"); got != 2 {
+	if got := users[0].RelationCount("posts"); got != 2 {
 		t.Fatalf("alice 应有 2 篇帖子，实际 %d", got)
 	}
-	if got := users[1].Count("posts"); got != 1 {
+	if got := users[1].RelationCount("posts"); got != 1 {
 		t.Fatalf("bob 应有 1 篇帖子，实际 %d", got)
 	}
 
@@ -361,7 +361,7 @@ func TestWithCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := users2[0].Count("roles"); got != 2 {
+	if got := users2[0].RelationCount("roles"); got != 2 {
 		t.Fatalf("alice 应有 2 个角色，实际 %d", got)
 	}
 }

@@ -71,10 +71,7 @@ func (q *Query) Value(field string) (any, error) {
 }
 
 // Select 返回全部行（对应 ThinkPHP 的 select()）。
-func (q *Query) Select() ([]map[string]any, error) { return q.FindAll() }
-
-// FindAll 返回全部行。
-func (q *Query) FindAll() ([]map[string]any, error) {
+func (q *Query) Select() ([]map[string]any, error) {
 	rows, err := q.Rows()
 	if err != nil {
 		return nil, err

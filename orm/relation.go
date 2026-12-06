@@ -364,8 +364,8 @@ func newCore(owner any, name string, kind RelationKind, foreignKey, localKey str
 
 // connOf 从模型实例上取连接（模型需嵌入 Base）。
 func connOf(owner any) db.Conn {
-	if h, ok := owner.(interface{ OrmConn() db.Conn }); ok {
-		return h.OrmConn()
+	if h, ok := owner.(interface{ Conn() db.Conn }); ok {
+		return h.Conn()
 	}
 	return nil
 }

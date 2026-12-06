@@ -177,7 +177,7 @@ func (m *Model[T]) With(names ...string) *Model[T] {
 // WithCount 统计关联条数，结果写入 `关联名_count`（对应 ThinkPHP 的 withCount）。
 //
 //	orm.Of[User](conn).WithCount("posts").Select()
-//	u.Count("posts")        // 条数
+//	u.RelationCount("posts")   // 条数
 //	u.ToMap()["posts_count"] // 输出时自动带上
 func (m *Model[T]) WithCount(names ...string) *Model[T] {
 	n := *m
@@ -238,42 +238,6 @@ func (m *Model[T]) Create(ptr *T) error {
 	return (&Base{owner: ptr, conn: m.conn}).insert(rv, mt)
 }
 
-// Update 按主键更新整行（低层操作，不触发事件；需要事件请用 Save）。
-func (m *Model[T]) Update(ptr *T) (int64, error) {
-	if ptr == nil {
-		return 0, errNilModel
-	}
-
-	rv := reflect.ValueOf(ptr).Elem()
-	mt := metaOf(rv.Type())
-	if mt.PKIndex < 0 {
-		return 0, errNoPrimaryKey
-	}
-
-	pkVal := rv.Field(mt.PKIndex).Interface()
-	data, err := extractData(rv, mt, true)
-	if err != nil {
-		return 0, err
-	}
-	return m.q.Table(mt.Table).Where(mt.PK, pkVal).Update(data)
-}
-
-// Delete 按主键删除（物理删除，不走软删除；软删除请用实例方法 Delete）。
-func (m *Model[T]) Delete(ptr *T) (int64, error) {
-	if ptr == nil {
-		return 0, errNilModel
-	}
-
-	rv := reflect.ValueOf(ptr).Elem()
-	mt := metaOf(rv.Type())
-	if mt.PKIndex < 0 {
-		return 0, errNoPrimaryKey
-	}
-
-	pkVal := rv.Field(mt.PKIndex).Interface()
-	return m.q.Table(mt.Table).Where(mt.PK, pkVal).Delete()
-}
-
 // Find 返回第一条记录，不存在时返回 (nil, nil)，与 ThinkPHP 的 find() 一致。
 //
 // 注意返回值是 *T 而不是 T：模型嵌入的 Base 需要知道「自己在哪」，
@@ -300,7 +264,7 @@ func (m *Model[T]) Find() (*T, error) {
 
 // Select 返回全部记录。
 func (m *Model[T]) Select() ([]*T, error) {
-	rows, err := m.q.FindAll()
+	rows, err := m.q.Select()
 	if err != nil {
 		return nil, err
 	}

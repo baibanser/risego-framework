@@ -164,7 +164,7 @@ func (c *Post) Create(ctx *rise.Context) (any, error) {
 	// 数据变了，缓存必须失效——否则用户会看到"发布了但列表没变"。
 	_ = ctx.Cache().Delete(ctx.Context(), totalKey)
 
-	return ctx.Redirect("/post/" + strconv.FormatInt(p.ID, 10))
+	return ctx.Redirect("/post/" + strconv.FormatInt(p.ID, 10)), nil
 }
 
 // Delete 删除文章（软删除）。
@@ -193,7 +193,7 @@ func (c *Post) Delete(ctx *rise.Context) (any, error) {
 	}
 
 	_ = ctx.Cache().Delete(ctx.Context(), totalKey)
-	return ctx.Redirect("/")
+	return ctx.Redirect("/"), nil
 }
 
 // siteTotal 返回文章总数，缓存 60 秒。

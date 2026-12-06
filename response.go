@@ -24,11 +24,6 @@ type Response struct {
 	ContentType string
 }
 
-// NewResponse 构造一个 200 + 原始字节的响应。
-func NewResponse(body []byte) *Response {
-	return &Response{Status: http.StatusOK, Header: http.Header{}, Body: body, ContentType: TypeBin}
-}
-
 // SetHeader 链式设置响应头。
 func (r *Response) SetHeader(key, value string) *Response {
 	if r.Header == nil {

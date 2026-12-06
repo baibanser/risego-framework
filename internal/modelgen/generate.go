@@ -119,9 +119,9 @@ func isVowel(b byte) bool {
 // belongsTo 方法名会撞上 Base 的同名方法，用户看到的是编译错误。
 var reservedMethods = map[string]bool{
 	"Attr": true, "SetAttr": true, "ToMap": true, "Save": true, "Delete": true,
-	"Restore": true, "Trashed": true, "Exists": true, "Count": true,
+	"Restore": true, "Trashed": true, "Exists": true,
 	"Relation": true, "Hidden": true, "Visible": true, "Append": true,
-	"OrmConn": true, "TableName": true,
+	"Conn": true, "RelationCount": true, "TableName": true,
 }
 
 // goType 把 PostgreSQL 类型映射成 Go 类型。

@@ -57,8 +57,8 @@ type SoftDeletes struct {
 	DeletedAt *time.Time `db:"deleted_at"`
 }
 
-// OrmConn 暴露模型使用的连接，供关联描述符复用。
-func (b *Base) OrmConn() db.Conn { return b.conn }
+// Conn 暴露模型使用的连接，供关联描述符复用。
+func (b *Base) Conn() db.Conn { return b.conn }
 
 // Relation 返回已加载的关联数据（对应 ThinkPHP 的 $user->posts）。
 //
@@ -87,8 +87,11 @@ func (b *Base) setCount(name string, n int64) {
 	b.counts[name] = n
 }
 
-// Count 返回 WithCount 统计到的关联条数；未统计时为 0。
-func (b *Base) Count(name string) int64 {
+// RelationCount 返回 WithCount 统计到的关联条数；未统计时为 0。
+//
+// 叫 RelationCount 而不是 Count：Model 上的 Count() 是「行数」，
+// 两者同名会让 users[0].Count("posts") 看起来像「数一下用户」。
+func (b *Base) RelationCount(name string) int64 {
 	return b.counts[strings.ToLower(name)]
 }
 

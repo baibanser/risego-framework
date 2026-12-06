@@ -309,16 +309,19 @@ func (c *Context) InputInt(key string, def ...int) int {
 	return 0
 }
 
-// Set 在请求级共享数据（中间件向下传值，对应 ThinkPHP 的 $request->bind）。
-func (c *Context) Set(key string, v any) {
+// SetValue 在请求级共享数据（中间件向下传值）。
+//
+// 不叫 Set/Get：ThinkPHP 的 $request->get() 是「取查询参数」，
+// 而 c.Get() 取的是中间件存的值——两个语义撞在一起，几乎必然被误用。
+func (c *Context) SetValue(key string, v any) {
 	if c.values == nil {
 		c.values = map[string]any{}
 	}
 	c.values[key] = v
 }
 
-// Get 读取请求级共享数据。
-func (c *Context) Get(key string) (any, bool) {
+// Value 读取请求级共享数据。
+func (c *Context) Value(key string) (any, bool) {
 	v, ok := c.values[key]
 	return v, ok
 }
@@ -337,8 +340,8 @@ func (c *Context) IsAjax() bool {
 	return c.Query("_ajax") == "1"
 }
 
-// Header 取请求头。http.Request 有同名字段，这里提供便捷方法。
-func (c *Context) HeaderOf(key string) string { return c.Header.Get(key) }
+// GetHeader 取请求头（http.Request 已有 Header 字段，方法与字段不能同名）。
+func (c *Context) GetHeader(key string) string { return c.Header.Get(key) }
 
 // IP 取客户端 IP。
 func (c *Context) IP() string {
@@ -355,16 +358,18 @@ func (c *Context) IP() string {
 	return host
 }
 
-// JSON 直接返回 JSON 响应。
-func (c *Context) JSON(v any, code ...int) (*Response, error) { return JSON(v, code...), nil }
+// JSON 直接返回 JSON 响应，用于需要指定状态码的场景。
+//
+//	return c.JSON(map[string]any{"ok": true}, 201), nil
+//
+// 只是返回数据时不必用它——handler 直接 return 数据就会自动协商成 JSON。
+func (c *Context) JSON(v any, code ...int) *Response { return JSON(v, code...) }
 
-// String 直接返回 HTML 字符串响应。
-func (c *Context) String(s string) (*Response, error) { return HTML(s), nil }
+// Text 返回纯文本响应（text/plain）。
+func (c *Context) Text(s string) *Response { return Text(s) }
 
 // Redirect 直接返回重定向。
-func (c *Context) Redirect(url string, code ...int) (*Response, error) {
-	return Redirect(url, code...), nil
-}
+func (c *Context) Redirect(url string, code ...int) *Response { return Redirect(url, code...) }
 
 func toStr(v any) string {
 	switch x := v.(type) {

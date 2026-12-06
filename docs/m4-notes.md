@@ -383,7 +383,7 @@ orm.Of[User](conn).With("posts.comments").Select()
 
 ```go
 users, _ := orm.Of[User](conn).WithCount("posts").Select()
-users[0].Count("posts")        // 2
+users[0].RelationCount("posts")        // 2
 users[0].ToMap()["posts_count"] // 2
 ```
 

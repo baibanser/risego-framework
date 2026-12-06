@@ -21,6 +21,7 @@
 | [从 ThinkPHP 迁移](docs/migration-guide.md) | 逐条对照 + 五处思维转变 + 检查清单 |
 | [基准数据](docs/benchmarks.md) | 路由/调度/全链路，以及如何解读 |
 | [参与开发](CONTRIBUTING.md) | 环境、测试约定、代码约定 |
+| [API 冻结审查](docs/api-review.md) | 改了什么、为什么不改、稳定性承诺 |
 | [变更日志](CHANGELOG.md) | 版本与已知限制 |
 | [M0 评审](docs/m0-review.md) · [M3 数据层](docs/m3-notes.md) · [M4 模型](docs/m4-notes.md) · [M5 输入输出](docs/m5-notes.md) · [M6 模板](docs/m6-notes.md) · [M7 工具](docs/m7-notes.md) | 各阶段实现决策与踩坑记录 |
 

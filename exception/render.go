@@ -38,7 +38,7 @@ func (r *Renderer) Render(c *rise.Context, err error) {
 }
 
 func wantsJSON(c *rise.Context) bool {
-	accept := c.HeaderOf("Accept")
+	accept := c.GetHeader("Accept")
 	return strings.Contains(accept, "application/json")
 }
 
@@ -88,7 +88,7 @@ td:first-child{width:150px;color:#777}
 	row(&b, "Method", c.Method)
 	row(&b, "URL", c.URL.RequestURI())
 	row(&b, "IP", c.IP())
-	row(&b, "User-Agent", c.HeaderOf("User-Agent"))
+	row(&b, "User-Agent", c.GetHeader("User-Agent"))
 	b.WriteString(`</table></section>`)
 
 	if q := c.URL.RawQuery; q != "" {

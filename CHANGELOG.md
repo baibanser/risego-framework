@@ -71,6 +71,20 @@
 - `docs/m0-review.md` ~ `docs/m7-notes.md`：各阶段实现决策与踩坑记录
 - `examples/basic` / `examples/blog`
 
+### API 冻结审查（v0.1.0 前的调整）
+
+审查记录见 [`docs/api-review.md`](docs/api-review.md)。已处理两类型问题：同名不同义、假信号。
+
+- **删除** `Model.Update(&u)` / `Model.Delete(&u)`：与 `u.Save()` / `u.Delete()` 同名不同义，
+  且前者是全字段覆盖（M4 修掉的 F8）、物理删除、不触发事件。批量操作请用 `db.Table(...)`
+- `Base.Count(name)` → `Base.RelationCount(name)`：避免与 `Model.Count()`（行数）同名
+- `Context.Set/Get` → `SetValue/Value`：`c.Get()` 会被 TP 用户误认为「取查询参数」
+- `Context.JSON/String/Redirect` 去掉恒为 nil 的 error；`String` 改名 `Text`（原来返回的是 HTML）
+- `Context.HeaderOf` → `GetHeader`
+- `Query.FindAll` 并入 `Select`（两者原本完全等价）
+- `Base.OrmConn` → `Base.Conn`
+- 删除未使用的 `NewResponse`
+
 ### 已知限制
 
 - 查询范围（`scope`）、缓存标签、会话 flash、表单令牌未实现

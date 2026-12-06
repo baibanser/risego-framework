@@ -307,8 +307,8 @@ return redirect('/login');
 // RiseGo
 return data, nil                                  // any → 自动 JSON
 return ctx.View("index/index", map[string]any{"list": list})
-return ctx.Redirect("/login")
-return ctx.JSON(data, 422)
+return ctx.Redirect("/login"), nil
+return ctx.JSON(data, 422), nil                   // 需要指定状态码时才用
 ```
 
 | TP | RiseGo | 级别 |
@@ -317,7 +317,8 @@ return ctx.JSON(data, 422)
 | `$this->fetch($tpl, $vars)` | `ctx.View(name, data)` | **L1**（名字变了） |
 | `$this->assign('k', $v)` | 直接写进 map 传参 | L1 |
 | `$this->display()` 直接输出 | 同 `View` | L0 |
-| `redirect()` | `ctx.Redirect(url)` | L0 |
+| `redirect()` | `ctx.Redirect(url), nil` | L0 |
+| 纯文本响应 | `ctx.Text(s), nil` | L1 |
 | 视图过滤 `$this->filter()` | 无（在控制器处理） | L2 |
 
 **`assign` 为什么不做**：TP 里 assign 把数据散在控制器各处，读模板的人不知道数据从哪来。Go 的写法是一处传完：
@@ -549,7 +550,7 @@ v, ok := users[0].Relation("posts")                       // 读缓存
 | `$user->posts` | `user.Posts().Get()` | **L1** |
 | `with('posts')` | `.With("posts")` | L0 |
 | `with('posts.comments')` | `.With("posts.comments")` | L0 |
-| `withCount('posts')` | `.WithCount("posts")` → `u.Count("posts")` | L0 |
+| `withCount('posts')` | `.WithCount("posts")` → `u.RelationCount("posts")` | L0 |
 | `$user->posts->count()` | `len(posts)` | L1 |
 
 **关联名必须显式传**（`"posts"`）：Go 拿不到「调用时的方法名字符串」。显式传还有好处——缓存键、`With` 匹配、错误信息都依赖它。
