@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -451,8 +452,18 @@ func (a *App) Run(addr ...string) error {
 		_ = srv.Shutdown(ctx)
 	}()
 
-	a.Log().Info("server started", "addr", listen, "debug", a.debug)
-	err := srv.ListenAndServe()
+	// 先 Listen 再打日志：端口被占用时若先打 "server started"，
+	// 日志显示已启动、实际起不来，只能靠退出码猜。
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		close(done)
+		return fmt.Errorf("rise: 监听 %s 失败: %w", listen, err)
+	}
+
+	// ln.Addr() 拿到实际地址：配置写 :0 时这里能看到真实端口
+	a.Log().Info("server started", "addr", ln.Addr().String(), "debug", a.debug)
+
+	err = srv.Serve(ln)
 	close(done)
 
 	if errors.Is(err, http.ErrServerClosed) {

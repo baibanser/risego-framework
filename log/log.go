@@ -102,6 +102,11 @@ func New(o Options) *Logger {
 	}
 }
 
+// Discard 返回丢弃所有输出的日志器，供测试与静默运行使用。
+func Discard() *Logger {
+	return New(Options{Level: LevelEmergency + 1, Out: io.Discard})
+}
+
 // With 返回带固定字段的副本（对应 ThinkPHP 的日志上下文）。
 func (l *Logger) With(kv ...any) *Logger {
 	cp := &Logger{core: l.core, level: l.level}

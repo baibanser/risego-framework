@@ -2,16 +2,19 @@ package rise_test
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	rise "github.com/baibanser/risego-framework"
 	"github.com/baibanser/risego-framework/cache"
 	"github.com/baibanser/risego-framework/config"
+	"github.com/baibanser/risego-framework/log"
 )
 
 func writeConfig(t *testing.T, dir, content string) {
@@ -214,5 +217,25 @@ session:
 	w := httptest.NewRecorder()
 	if err := s.Commit(ctx, w, httptest.NewRequest(http.MethodGet, "/", nil)); err != nil {
 		t.Fatalf("redis 会话写入失败: %v", err)
+	}
+}
+
+// 端口被占用时必须返回明确的错误，而不是先打「已启动」再失败。
+func TestRunPortInUse(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	app := rise.New()
+	app.SetConfig(config.New()).SetLogger(log.Discard())
+
+	err = app.Run(ln.Addr().String())
+	if err == nil {
+		t.Fatal("端口被占用时应返回错误")
+	}
+	if !strings.Contains(err.Error(), "监听") {
+		t.Fatalf("错误信息应说明监听失败: %v", err)
 	}
 }
