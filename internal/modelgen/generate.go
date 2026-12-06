@@ -200,15 +200,6 @@ func isSoftDelete(col schemainspect.Column) bool {
 	return (col.Name == "deleted_at" || col.Name == "delete_time") && !col.PK
 }
 
-// isTimestamp 判断是否自动时间戳列（由字段名约定识别，无需特殊处理）。
-func isTimestamp(col schemainspect.Column) bool {
-	if col.Name != "created_at" && col.Name != "updated_at" &&
-		col.Name != "create_time" && col.Name != "update_time" {
-		return false
-	}
-	return col.UDT == "timestamp" || col.UDT == "timestamptz" || col.UDT == "int8" || col.UDT == "int4"
-}
-
 // Generate 为每张表生成一个文件。
 func Generate(s *schemainspect.Schema, opts Options) ([]File, error) {
 	if opts.Package == "" {

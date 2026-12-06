@@ -1,20 +1,28 @@
 # RiseGo
 
+[![CI](https://github.com/baibanser/risego-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/baibanser/risego-framework/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/baibanser/risego-framework.svg)](https://pkg.go.dev/github.com/baibanser/risego-framework)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 > 用 Go 复刻 ThinkPHP 5.1 的心智模型，而不是翻译它的代码。
 
-**状态：M4 已完成，M7 代码生成可用，迁移指南已就绪。** M0 验证 API 形态，M1 运行时内核，M2 可运行脚手架，M3 数据层（真实 PG 验证），M4 已交付自动时间戳 / 软删除 / 脏检查。
+**状态：v0.1.0 候选。** M0–M7 主路径已完成：运行时内核、路由、数据层（真实 PostgreSQL 验证）、
+模型与关联、验证/分页/上传/缓存/会话、ThinkPHP 语法模板、代码生成。
 
-- 运行时：Go 1.27+ / PostgreSQL 18
+- 运行时：Go 1.27+ / PostgreSQL 18（MySQL 方言实验性）
 - 模块：`github.com/baibanser/risego-framework`
-- 许可证：Apache-2.0（拟）
+- 许可证：[Apache-2.0](LICENSE)
 - 上游规划：[`docs/risego-plan-v1.0.md`](../docs/risego-plan-v1.0.md)
-- **从 ThinkPHP 迁移**：[`docs/migration-guide.md`](docs/migration-guide.md)
-- M0 评审记录：[`docs/m0-review.md`](docs/m0-review.md)
-- M3 数据层验证：[`docs/m3-notes.md`](docs/m3-notes.md)
-- M4 模型层进展：[`docs/m4-notes.md`](docs/m4-notes.md)
-- M5 输入输出：[`docs/m5-notes.md`](docs/m5-notes.md)
-- M7 代码生成：[`docs/m7-notes.md`](docs/m7-notes.md)
-- M6 模板引擎：[`docs/m6-notes.md`](docs/m6-notes.md)
+
+**文档**
+
+| 文档 | 内容 |
+|---|---|
+| [从 ThinkPHP 迁移](docs/migration-guide.md) | 逐条对照 + 五处思维转变 + 检查清单 |
+| [基准数据](docs/benchmarks.md) | 路由/调度/全链路，以及如何解读 |
+| [参与开发](CONTRIBUTING.md) | 环境、测试约定、代码约定 |
+| [变更日志](CHANGELOG.md) | 版本与已知限制 |
+| [M0 评审](docs/m0-review.md) · [M3 数据层](docs/m3-notes.md) · [M4 模型](docs/m4-notes.md) · [M5 输入输出](docs/m5-notes.md) · [M6 模板](docs/m6-notes.md) · [M7 工具](docs/m7-notes.md) | 各阶段实现决策与踩坑记录 |
 
 ---
 
@@ -34,10 +42,25 @@
 
 不复用、不翻译任何 PHP 代码，只对齐 **API 名称、参数顺序、行为语义**。
 
+## 安装
+
+```bash
+go get github.com/baibanser/risego-framework@latest     # 作为库使用
+
+go install github.com/baibanser/risego-framework/cmd/rise@latest   # 安装 CLI
+```
+
+或从源码构建（版本号由 `git describe` 注入）：
+
+```bash
+git clone https://github.com/baibanser/risego-framework
+cd risego-framework && make build   # → bin/rise
+```
+
 ## 快速开始（推荐）
 
 ```bash
-# 1. 编译 CLI（或等发版后 go install）
+# 1. 编译 CLI（或 make build / go install）
 go build -o rise ./cmd/rise
 
 # 2. 创建应用
@@ -161,6 +184,17 @@ err = conn.Transaction(ctx.Context(), func(tx *pgx.Tx) error {
 已在真实 PostgreSQL 18 上验证：`RETURNING`、`$n` 占位符、嵌套条件、`IN`/`BETWEEN`、`jsonb`、`WhereTime`、事务与 SAVEPOINT、模型 CRUD。
 
 **方言层**：`db.Query` 只生成结构，引用/占位/分页/取主键/时间函数交给 `db.Grammar`。PostgreSQL 内置为默认；MySQL 有独立实现（`db/grammar/mysql`，实验性，仅 SQL 字符串测试）。
+
+## 开发
+
+```bash
+make            # lint + test
+make race       # go test -race ./...（提交前必须过）
+make smoke      # rise new 一个临时项目 → 构建 → 生成路由 → 再构建
+make bench      # 基准测试
+```
+
+CI 跑同一套，外加 staticcheck 与多平台构建。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 测试
 

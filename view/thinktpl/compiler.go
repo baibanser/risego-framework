@@ -13,14 +13,12 @@ import (
 type Compiler struct {
 	out    strings.Builder
 	scopes []map[string]string // TP 变量名 → Go 模板表达式
-	tag    string              // 当前标签名，用于闭合校验
-	stack  []frame
+	stack  []frame             // 未闭合的标签，用于校验配对
 	err    error
 }
 
 type frame struct {
-	name  string
-	scope map[string]string
+	name string
 }
 
 // Compile 编译模板源码。

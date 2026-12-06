@@ -29,20 +29,6 @@ type Store interface {
 	Close() error
 }
 
-// Option 是驱动的可选参数。
-type Option func(*options)
-
-type options struct {
-	dir    string
-	prefix string
-}
-
-// WithDir 设置 file 驱动的目录。
-func WithDir(dir string) Option { return func(o *options) { o.dir = dir } }
-
-// WithPrefix 设置 redis 驱动的键前缀。
-func WithPrefix(p string) Option { return func(o *options) { o.prefix = p } }
-
 // ── 默认实例（对应 ThinkPHP 的 Cache 门面）────────────────────────────
 
 var (
@@ -102,14 +88,6 @@ func Remember(ctx context.Context, key string, ttl time.Duration, fn func() (any
 }
 
 // ── 内部 ────────────────────────────────────────────────────────────
-
-func newOptions(opts []Option) options {
-	o := options{dir: "runtime/cache", prefix: "risego:"}
-	for _, fn := range opts {
-		fn(&o)
-	}
-	return o
-}
 
 // expired 判断过期时间是否已到（零值表示永不过期）。
 func expired(at time.Time) bool {

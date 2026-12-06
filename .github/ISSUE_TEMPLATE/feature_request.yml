@@ -1,0 +1,25 @@
+name: 功能建议
+description: 提出与 ThinkPHP 对齐相关的功能
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: tp
+    attributes:
+      label: ThinkPHP 里对应什么
+      description: 给出 TP 的写法与实际行为。对齐 TP 是本项目的主要目标，这一步很关键。
+      render: php
+    validations:
+      required: true
+
+  - type: textarea
+    id: go
+    attributes:
+      label: 你希望在 Go 里怎么写
+      description: 如果已经想过形态，写出来，包括签名
+      render: go
+
+  - type: textarea
+    id: why
+    attributes:
+      label: 为什么现有 API 不够
+      description: 现在的写法有什么问题？是缺能力，还是用起来别扭？

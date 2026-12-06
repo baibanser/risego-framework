@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # 与 internal/testdb 的默认值一致；显式写出来是为了让 CI 配置自解释
+  RISEGO_PG_HOST: 127.0.0.1
+  RISEGO_PG_PORT: "5432"
+  RISEGO_PG_USER: root
+  RISEGO_PG_PASSWORD: root
+  RISEGO_PG_DATABASE: risego_test
+
+jobs:
+  test:
+    name: Test (go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.27"]
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: root
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: risego_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U root"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+
+      - name: gofmt
+        # 未格式化的代码不应进入主分支——评审时看不出差异，diff 会变脏
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未格式化，请执行 gofmt -w："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test (race)
+        run: go test -race ./...
+
+      - name: Test (no race, 显式确认集成测试没被跳过)
+        run: |
+          # 没有 pipefail 时，管道只返回 tee 的退出码，go test 失败会被吞掉
+          set -o pipefail
+          go test ./... -v 2>&1 | tee /tmp/test.log
+          if grep -q "跳过.*集成测试\|SKIP.*redis" /tmp/test.log; then
+            echo "::warning::有集成测试被跳过，检查 PG / Redis 是否就绪"
+          fi
+
+      - name: Bench（只确保能跑，不做比对）
+        run: go test -run=XXX -bench=. -benchtime=100x ./...
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      # 不用 golangci-lint：它的配置格式在 v1/v2 之间不兼容，
+      # 而 CI 里固定版本又容易和 Go 版本脱节。staticcheck 是 go vet 的严格超集，
+      # 无配置文件依赖，用 go run 拉最新版即可。
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+
+  examples:
+    name: Examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: 示例必须能构建
+        run: go build ./examples/...
+
+      - name: 脚手架生成的骨架必须能构建
+        # 这一步是真正的端到端：rise new → go build → rise route:gen
+        run: |
+          go build -o /tmp/rise ./cmd/rise
+          cd /tmp
+          /tmp/rise new smoke --module smoke --framework "$GITHUB_WORKSPACE"
+          cd smoke
+          go build ./...
+          /tmp/rise route:gen
+          go build ./...
+          /tmp/rise make:controller index/Post
+          go build ./...

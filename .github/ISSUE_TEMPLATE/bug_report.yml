@@ -1,0 +1,45 @@
+name: Bug 报告
+description: 报告可复现的缺陷
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提问与用法讨论请走 Discussions，这里只放**可复现的缺陷**。
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 实际行为，以及你期望的行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 最小复现
+      description: 一段能跑的代码或仓库链接。没有复现路径的 issue 很难推进。
+      render: go
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 框架版本或 commit，以及 `rise version` 的输出
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: 环境
+      description: Go 版本、操作系统、PostgreSQL 版本
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 错误信息 / 堆栈
+      render: shell

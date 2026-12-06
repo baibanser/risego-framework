@@ -5,7 +5,6 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -279,5 +278,3 @@ func toInt64(v any) int64 {
 	}
 	return 0
 }
-
-var errNotInteger = errors.New("cache: value is not an integer")
