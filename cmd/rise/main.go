@@ -28,10 +28,10 @@ const frameworkID = "github.com/baibanser/risego-framework"
 
 // version 由构建时注入：
 //
-//	go build -ldflags "-X main.version=v0.1.0" ./cmd/rise
+//	go build -ldflags "-X main.version=v0.2.0" ./cmd/rise
 //
 // 用 var 而不是 const，否则 ldflags 改不了——发布二进制里版本号会永远是 dev。
-var version = "0.1.0-dev"
+var version = "0.2.0-dev"
 
 func main() {
 	if len(os.Args) < 2 {

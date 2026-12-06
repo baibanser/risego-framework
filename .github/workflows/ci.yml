@@ -153,6 +153,15 @@ jobs:
       - name: doccheck
         run: go run ./tools/doccheck
 
+      # 覆盖矩阵里标 ✅ 的 API 必须真的存在。
+      #
+      # 起因：审计指出过「按能力清单开发、而非按需求矩阵验收」，
+      # 具体表现是矩阵标了 ✅ 但代码里没有（Resource 就是这样漏掉的），
+      # 或标 ❌ 的其实早就实现了。后者无法可靠自动判断，
+      # 但「标 ✅ 就必须存在」这条能机械校验，做成门禁。
+      - name: docapi（覆盖矩阵与源码一致性）
+        run: go run ./tools/docapi
+
   examples:
     name: Examples
     runs-on: ubuntu-latest

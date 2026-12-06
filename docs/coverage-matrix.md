@@ -144,7 +144,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `withCount` | `.WithCount("posts")` | L0 | ✅ |
 | `withSum` / `withMax` / `withMin` / `withAvg` | `.WithSum/WithMax/WithMin/WithAvg(rel, col)` | L0 | ✅ |
 | `withJoin` | 用 `.Join()` + `With()` | L2 | ⚠️ |
-| `withSearch` | — | L1 | ❌ （见 scope） |
+| `withSearch` | `.Search(map[string]string)` | L1 | ✅ （模型上定义 `SearchXxx`；未知字段静默跳过） |
 | `withAttr` | `.Hidden/Visible/Append` 部分覆盖 | L2 | ⚠️ |
 | `relation($name)` | 见模型关联 | L0 | ✅ |
 
@@ -155,7 +155,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `field('data->name')` | `.Field("data->>name")` 原样透传 | L0 | ✅ |
 | `json($field, $op, $val)` | `.WhereRaw("data @> $1", json)` | L2 | ⚠️ |
 | `jsonFieldType` | — | L3 | ❌ |
-| PG `OnConflict`（upsert） | — | L0 | ❌ |
+| PG `OnConflict`（upsert） | `.OnConflict(cols...).DoUpdate(m)` / `.DoNothing()` | L0 | ✅ （含 `DoUpdateWhere`；MySQL 走 ON DUPLICATE KEY） |
 | PG 数组 `@>` / `&&` | `.WhereRaw` | L2 | ⚠️ |
 
 ---
@@ -191,8 +191,8 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 预载 `With` | 同名 | `.With()` 每层一次 IN | ✅ |
 | 嵌套预载 | `with('a.b.c')` | `.With("a.b.c")` | ✅ |
 | `WithCount` | 同名 | `.WithCount()` | ✅ |
-| 查询范围 `scope` | `scopeXxx` | — | ❌ |
-| 搜索器 `search` | `searchXxxAttr` | — | ❌ |
+| 查询范围 `scope` | `scopeXxx` | `.Scope("a,b")` / `.ScopeArgs("a", 7)` | ✅ （立即执行；拼错名在 Select/Count/Find/Paginate 上都会报错） |
+| 搜索器 `search` | `searchXxxAttr` | `SearchXxx(q, value, all)` | ✅ （与 TP 一致：无对应搜索器的键静默跳过） |
 | `Collection` | 同名 | `Collection[T]`：Filter/Reject/Each/Chunk/Sort/First/Last + 包级 Map/Pluck/Sum/GroupBy/PluckMap | ✅ |
 | `Paginate` | 同名 | `.Paginate(cur, size)` | ✅ |
 
@@ -205,7 +205,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 注册 | `Route::get/post/...` | `app.Get/Post/Put/Delete/Patch/Any` | ✅ |
 | 分组 | `Route::group` | `app.Group(prefix, fn)` | ✅ |
 | 分组中间件 | `->middleware()` | `.Middleware(...)` | ✅ |
-| 资源路由 | `Route::resource` | `.Resource(...)` | ✅ |
+| 资源路由 | `Route::resource` | `.Resource(path, rise.Resource{...})`（七动作）；`ResourceOnly`/`ResourceExcept` | ✅ |
 | MISS | `Route::miss` | `app.Miss(...)` | ✅ |
 | 命名 + 反查 | `->name()` / `url()` | `.Name()` / `app.URL()` | ✅ |
 | 变量规则 | `:name` / `[:name]` | 同 | ✅ |
@@ -346,7 +346,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 |---|---|---|
 | 查询构造器 | ~95% | `WhereXor`、`replace` 插入 |
 | ORM 模型 | ~98% | 事件钩子细节、`globalScope` |
-| 路由 | ~95% | 路由绑定 `bind`、路由别名 |
+| 路由 | ~97% | 路由绑定 `bind`、路由别名 |
 | 请求/响应 | ~85% | `token`、请求缓存、Download |
 | 模板 | ~92% | `assign`（数据应在控制器准备）、`url`（用命名路由）、自定义标签库 |
 | 验证器 | ~92% | `activeUrl`、`token`、`method`、IP 白名单 |

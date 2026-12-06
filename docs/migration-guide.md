@@ -458,7 +458,8 @@ err = u.Save()                               // 只更新变化列
 | `$model->append([...])` | `.Append(...)` | L0 |
 | `$model->toArray()` | `u.ToMap()` | L1（名字变了） |
 | 模型事件 `beforeInsert` | `BeforeInsert() error` 接口 | L0 |
-| 查询范围 `scope` | 未实现 | L2 |
+| 查询范围 `scope` | `.Scope("a,b")` / `.ScopeArgs("a", 7)` | L0（立即执行，需接住返回值） |
+| `Route::resource` | `app.Resource("/blog", rise.Resource{...})` | L0（七动作显式列出） |
 | 数据完成 `$auto` | 未实现（用 `BeforeWrite`） | L2 |
 
 **`User::get(1)` 为什么变长**：Go 没有静态方法。`orm.Of[User](conn)` 返回一个绑定了表和连接的句柄，后面接查询链。好处是一个函数里可以同时操作多个库、多个事务，测试时换 mock 连接即可。
@@ -551,7 +552,24 @@ v, ok := users[0].Relation("posts")                       // 读缓存
 | `with('posts')` | `.With("posts")` | L0 |
 | `with('posts.comments')` | `.With("posts.comments")` | L0 |
 | `withCount('posts')` | `.WithCount("posts")` → `u.RelationCount("posts")` | L0 |
+| `withSum('orders','amount')` | `.WithSum("orders","amount")` → `u.RelationSum("orders","amount")` | L0 |
+| `withMax/withMin/withAvg` | 同名 `WithMax`/`WithMin`/`WithAvg` | L0 |
 | `$user->posts->count()` | `len(posts)` | L1 |
+
+**关联统计不要预载**：列表页要「几单、共多少钱」时，`With("orders")` 会把全部订单
+读进内存只为求一个和。`WithCount`/`WithSum` 只回传聚合值：
+
+```go
+orm.Of[User](conn).
+    WithCount("orders").
+    WithSum("orders", "amount").
+    Paginate(1, 15)      // 15 个用户仍是 2 次查询，但传输量差一个数量级
+```
+
+`ToMap()` 输出键名与 TP 一致：`orders_count` / `orders_sum_amount`。
+
+注意 `RelationSum` 返回 `float64`，适合展示与排序，**不适合记账**——
+需要分毫不差请存整数分或用 decimal。
 
 **关联名必须显式传**（`"posts"`）：Go 拿不到「调用时的方法名字符串」。显式传还有好处——缓存键、`With` 匹配、错误信息都依赖它。
 

@@ -6,8 +6,13 @@
 
 > 用 Go 复刻 ThinkPHP 5.1 的心智模型，而不是翻译它的代码。
 
-**状态：v0.1.0（API 已冻结审查）。** M0–M7 主路径已完成：运行时内核、路由、数据层（真实 PostgreSQL 验证）、
-模型与关联、验证/分页/上传/缓存/会话、ThinkPHP 语法模板、代码生成。
+**状态：v0.2.0（可迁移）。** 相对 v0.1.0 补齐了迁移缺口——关联聚合
+（`WithSum`/`WithMax`/`WithMin`/`WithAvg`）、查询范围（`scope`/`search`）、
+域名路由、原子 upsert（`OnConflict`）、慢 SQL 告警与 Trace 面板、
+模板判断类标签（`in`/`between`/`present`/`defined`/`heq`）。
+
+覆盖率见 [`docs/coverage-matrix.md`](docs/coverage-matrix.md)：对照 ThinkPHP 5.1
+逐行标注实现状态，标 ❌ 的都有理由（要么有意降级，要么在 Go 里有更好的替代）。
 
 - 运行时：Go 1.27+ / PostgreSQL 18（MySQL 方言实验性）
 - 模块：`github.com/baibanser/risego-framework`
@@ -43,6 +48,29 @@
 | `Route::get('/x', 'index/User/read')` | `app.Get("/x", user.Read)` |
 
 不复用、不翻译任何 PHP 代码，只对齐 **API 名称、参数顺序、行为语义**。
+
+### v0.2.0 新增
+
+```go
+// 关联统计：后台列表页常要「几单、共多少钱」，不必预载全部子记录
+orm.Of[User](conn).WithCount("orders").WithSum("orders", "amount").Paginate(1, 15)
+u.ToMap()["orders_sum_amount"]
+
+// 查询范围与搜索器：把「已发布 + 按标题搜」这类条件定义在模型上
+orm.Of[Article](conn).Scope("published").Search(c.Query()).Paginate(1, 15)
+
+// 原子 upsert：统计写入不再「先查再插」丢数据
+db.Table(conn, "counter").OnConflict("date", "channel").
+    DoUpdate(map[string]any{"hits": db.Raw(`counter.hits + 1`)}).
+    Insert(map[string]any{"date": d, "channel": ch, "hits": 1})
+
+// 域名路由：同一进程按 Host 分发
+app.Domain("admin.example.com", func(d *rise.Host) { d.Get("/user", admin.List) })
+app.Domain("*.example.com", func(d *rise.Host) { d.Get("/", tenant.Home) })  // c.PanDomain() 取子域名
+
+// 开发期 Trace 面板 + 慢 SQL 告警（生产配 database.slow_threshold）
+app.Use(trace.Middleware(trace.Options{Enabled: app.IsDebug()}))
+```
 
 ## 安装
 

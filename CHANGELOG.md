@@ -3,7 +3,7 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.2.0] - 2026-12-06
 
 ### 新增
 
@@ -107,6 +107,11 @@
 
 #### 路由
 
+- **资源路由**：`app.Resource("/blog", rise.Resource{Index:..., Read:..., Update:...})`
+  一次注册七条 REST 动作；`ResourceOnly` / `ResourceExcept` 控制子集。
+  为 `nil` 的动作不注册（部分开放是显式的，不是运行时 404）。
+  命名规则 `资源名.动作`，`app.URL("post.read", map[string]any{"id": 1})` 可直接生成地址
+
 - **域名路由**（`app.Domain`）：同一进程按 Host 分发到不同路由表。
   匹配优先级与 TP 一致：精确域名 → `*.example.com` 泛子域（只吃一层）
   → `*` 兜底（`www` 除外）→ 完整 Host。支持 `PanDomain()` 读取通配部分、
@@ -159,12 +164,34 @@
   等待者被唤醒时读不到值，于是又执行一次工厂。改为「先写缓存再放行」
 - 方言层：`COUNT(*) as cnt` 这类函数别名此前漏加引号；
   子查询里的纯数字字面量（`SELECT 1`）被误当列名引用
+- **`serve()` 用形参 `w` 而非 `c.Writer` 写响应**：中间件替换 `c.Writer`
+  来缓冲、压缩、改写响应会完全失效。表现是「中间件装了但一点效果都没有」，
+  很难从现象反推（由实现 Trace 面板时暴露）
+- **收尾钩子漏在提前 return 路径上**：`serve()` 有 5 处提前 return
+  （`app_begin` 失败、handler 报错、写入失败…），
+  错误路径会绕过收尾，导致缓冲内容静默丢失。改用 `defer` 统一收尾
+- **`url.go` 的 `cleanJoin` 未使用**（CI lint 失败）
+- **测试库并发创建**：多个包并行跑测试时同时 `CREATE DATABASE` 会互相干扰；
+  现按库名缓存结果并处理 `55006`（有人正在创建）
 
 ### 已知限制
 
-- 模板自定义标签库、`{assign}`、`{php}` 仍未支持（有意）
+模板层——**以下几项是有意不做，不是待办**：
+
+- `{assign}`：数据应在控制器准备。模板里赋值会让数据流难以追踪
+- `{url}`：用命名路由 `app.URL("post.show", ...)`。模板里拼 URL 会让
+  路由变更导致大量页面悄然失效
+- 自定义标签库（`taglib`）：Go 里应该写模板函数，而不是 PHP 式标签库机制
+- `{php}`：安全隐患，ADR 明确不做
+
+其余：
+
 - `lang` 未做模块级语言包覆盖（TP 的 `app/<module>/lang` 分层）
 - `session.Session` 是请求级对象，不支持跨 goroutine 并发写（与 TP 一致）
+- `RelationSum` 等聚合返回 `float64`，适合展示与排序，**不适合记账**；
+  需要精确金额请存整数分或用 `decimal`
+- MySQL 方言为实验性：`OnConflict` 走 `ON DUPLICATE KEY UPDATE`，
+  但没有「指定冲突列」的概念，`columns` 参数会被忽略
 
 ## [0.1.0] - 2026-12-06
 
