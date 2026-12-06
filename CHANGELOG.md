@@ -33,6 +33,19 @@
 - `deny_module_list` 在路由匹配**之前**生效——即便显式注册了
   `/common/xxx` 也无法从 URL 访问（TP 里 common 本就不参与路由）
 
+#### 可观测性
+
+- **慢 SQL 告警**：`db/instrument` 包 + `database.slow_threshold`（默认 200ms）。
+  超阈值记 WARN（表名、耗时、参数个数），失败 SQL 必记 ERROR。
+  `context` 里用 `instrument.WithTraceID` / `WithPath` 放标识，
+  日志会自动带上，便于把慢 SQL 关联回具体请求
+- **默认不记录 SQL 正文**：SQL 常带手机号、身份证等用户数据，
+  整条打出去等于把隐私写进日志。排查时用 `database.log_sql: true` 临时打开，
+  超长 SQL 会自动截断
+- 观测钩子挂在驱动内部（`pgx.Conn.SetObserver`）而不是包一层 `Conn`——
+  `App.DB()` 返回 `*pgx.Conn`，包一层接口会丢掉 `StartTrans` 等驱动特有方法
+- 钩子内部 panic 被隔离：观测代码写错不应让业务查询失败
+
 #### 写入
 
 - **`OnConflict` / `DoUpdate` / `DoNothing` / `DoUpdateWhere`**：原子 upsert。

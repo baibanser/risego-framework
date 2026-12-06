@@ -19,6 +19,7 @@ import (
 	"github.com/baibanser/risego-framework/cache"
 	"github.com/baibanser/risego-framework/config"
 	"github.com/baibanser/risego-framework/container"
+	"github.com/baibanser/risego-framework/db/instrument"
 	"github.com/baibanser/risego-framework/db/pgx"
 	"github.com/baibanser/risego-framework/event"
 	"github.com/baibanser/risego-framework/internal/radix"
@@ -270,10 +271,28 @@ func (a *App) DB() (*pgx.Conn, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		a.dbConn, a.dbErr = pgx.Open(ctx, dsn, opts)
-		if a.dbErr == nil {
-			a.box.Set("db", a.dbConn)
+		conn, err := pgx.Open(ctx, dsn, opts)
+		a.dbErr = err
+		if err != nil {
+			return
 		}
+
+		// 慢 SQL 告警：默认 200ms 阈值（Web 请求的经验值）。
+		// 配 database.slow_threshold: 0 可关闭。
+		//
+		// 钩子挂在驱动内部而不是包一层 Conn：App.DB() 返回 *pgx.Conn，
+		// 调用方还要用 StartTrans 等驱动特有方法，包一层接口就取不到了。
+		slow := cfg.Duration("database.slow_threshold", 200*time.Millisecond)
+		if slow > 0 {
+			conn.SetObserver(instrument.New(instrument.Options{
+				SlowThreshold: slow,
+				LogSQL:        cfg.Bool("database.log_sql", false),
+				Logger:        a.Log(),
+			}).Observe)
+		}
+
+		a.dbConn = conn
+		a.box.Set("db", a.dbConn)
 	})
 	return a.dbConn, a.dbErr
 }

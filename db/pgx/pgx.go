@@ -41,6 +41,32 @@ type Options struct {
 // Conn 是 pgx 连接池的包装，实现 db.Conn。
 type Conn struct {
 	pool *pgxpool.Pool
+
+	// observe 是可选执行观测钩子（慢 SQL 告警、失败记录）。
+	// nil 表示不观测。放在驱动内部而不是包一层：DB() 返回 *Conn，
+	// 外部还需要 StartTrans 等驱动特有方法，包一层就取不到了。
+	observe func(ctx context.Context, sql string, args []any, d time.Duration, err error)
+}
+
+// SetObserver 设置执行观测钩子。
+//
+// 钩子在每次 Query/Exec 之后调用，参数是原始 SQL、参数、耗时与错误。
+// 它是「只读回调」，不能影响执行结果——返回值被忽略，
+// 钩子内部 panic 会被捕获并丢弃，避免观测代码拖垮业务查询。
+func (c *Conn) SetObserver(fn func(ctx context.Context, sql string, args []any, d time.Duration, err error)) {
+	c.observe = fn
+}
+
+// fireObserve 安全地调用观测钩子。
+func (c *Conn) fireObserve(ctx context.Context, sql string, args []any, d time.Duration, err error) {
+	if c.observe == nil {
+		return
+	}
+	// 观测失败不能影响查询：panic 就地吞掉。
+	// 这里用 recover 而不是让调用方保证——观测代码常在半夜加，
+	// 一个 nil map 写就足以让整个服务 500。
+	defer func() { _ = recover() }()
+	c.observe(ctx, sql, args, d, err)
 }
 
 var _ db.Conn = (*Conn)(nil)
@@ -108,19 +134,27 @@ func (c *Conn) Pool() *pgxpool.Pool { return c.pool }
 
 // Query 执行查询并返回结果集。
 func (c *Conn) Query(ctx context.Context, sql string, args ...any) (db.Rows, error) {
+	start := time.Now()
 	rows, err := c.pool.Query(ctx, sql, args...)
 	if err != nil {
-		return nil, wrapError(err)
+		err = wrapError(err)
+		c.fireObserve(ctx, sql, args, time.Since(start), err)
+		return nil, err
 	}
+	c.fireObserve(ctx, sql, args, time.Since(start), nil)
 	return newRows(rows), nil
 }
 
 // Exec 执行写入语句。
 func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (db.Result, error) {
+	start := time.Now()
 	tag, err := c.pool.Exec(ctx, sql, args...)
 	if err != nil {
-		return nil, wrapError(err)
+		err = wrapError(err)
+		c.fireObserve(ctx, sql, args, time.Since(start), err)
+		return nil, err
 	}
+	c.fireObserve(ctx, sql, args, time.Since(start), nil)
 	return result{tag: tag}, nil
 }
 
