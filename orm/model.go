@@ -593,6 +593,12 @@ func extractData(rv reflect.Value, mt *meta, skipPK bool) (map[string]any, error
 }
 
 func setField(fv reflect.Value, val any) error {
+	// 指针目标：数据库里的 NULL 与 Go 的零值语义不同，
+	// 可空列生成 *T 才能区分「没有值」和「值是 0/空串」。
+	if fv.Kind() == reflect.Ptr {
+		return setPtr(fv, val)
+	}
+
 	if val == nil {
 		fv.SetZero()
 		return nil
@@ -629,6 +635,30 @@ func setField(fv reflect.Value, val any) error {
 		}
 		return fmt.Errorf("orm: cannot assign %T to %s", val, fv.Type())
 	}
+	return nil
+}
+
+// setPtr 填充指针目标：nil 保持 nil，非 nil 时分配新值再递归填充。
+//
+// 可空列之所以要生成 *T，是因为数据库的 NULL 与 Go 的零值语义不同：
+// status=0 和 status 未设置是两件事，用值类型就分不出来了。
+func setPtr(fv reflect.Value, val any) error {
+	if val == nil {
+		fv.SetZero()
+		return nil
+	}
+
+	rv := reflect.ValueOf(val)
+	if rv.Type().AssignableTo(fv.Type()) {
+		fv.Set(rv)
+		return nil
+	}
+
+	elem := reflect.New(fv.Type().Elem())
+	if err := setField(elem.Elem(), val); err != nil {
+		return err
+	}
+	fv.Set(elem)
 	return nil
 }
 

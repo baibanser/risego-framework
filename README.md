@@ -66,6 +66,8 @@ rise run [addr]                 # 启动（等价 go run .）
 rise route:list                 # 列出路由
 rise make:controller index/User # 生成控制器，并自动注册路由
 rise route:gen                  # 扫描 app/*/controller 重新生成路由
+rise db:inspect                 # 读库结构生成模型（含外键关联、软删除、可空指针）
+rise make:model index/Post      # 单表生成到 app/index/model
 ```
 
 ## 完整示例
@@ -131,6 +133,19 @@ DATABASE_HOST=127.0.0.1
 
 完整可运行示例：[`examples/basic`](examples/basic)。
 
+## 从现有库生成模型
+
+```bash
+rise db:inspect                  # 全部表 → app/model
+rise db:inspect post comment     # 只生成指定表
+rise make:model index/Post       # 单表 → app/index/model
+```
+
+生成的内容包括：字段与类型、主键标签、可空列的指针类型、`jsonb` 的 cast、`deleted_at` 的软删除嵌入、
+**双向关联**（外键 → `BelongsTo` + `HasMany`）、`TableName()`（类型名与表名不一致时）。
+
+已存在的文件默认跳过（模型要手改），`--force` 才覆盖。
+
 ## 数据库
 
 ```go
@@ -170,7 +185,7 @@ func TestPing(t *testing.T) {
 | M4 | ORM（关联、时间戳、软删除、获取器） | ✅ 完成（7 类关联 / 嵌套预载 / WithCount） |
 | M5 | 验证器 / 分页 / 上传 / Session / Cache | ✅ 完成 |
 | M6 | TP 模板语法引擎 | 🔄 进行中：变量/过滤器/volist/if/include/extend ✅ |
-| M7 | 控制台 + 代码生成 | 🔄 进行中：new / run / route:list / make:controller / **route:gen** ✅ |
+| M7 | 控制台 + 代码生成 | 🔄 进行中：new / run / route:list / make:controller / route:gen / **db:inspect** / make:model ✅ |
 
 ### M0 的关键结论（已影响设计）
 
@@ -196,6 +211,8 @@ func TestPing(t *testing.T) {
 │   └── mock/          # 录音式驱动（M3 由 pgx 实现同一接口）
 ├── orm/               # Model[T] + 元数据 + Base
 ├── internal/radix/    # 路由匹配内核
+├── internal/schemainspect/ # 库结构扫描（pg_catalog）
+├── internal/modelgen/ # 表结构 → Go 模型源码
 ├── http/binding/      # 参数绑定（类型转换）
 ├── http/upload/       # 文件上传（路径清理 + 白名单 + 随机名）
 ├── validate/          # 验证器（30 条规则 + 场景 + 自定义消息）

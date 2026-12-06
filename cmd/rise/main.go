@@ -8,13 +8,19 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
+	rise "github.com/baibanser/risego-framework"
+	"github.com/baibanser/risego-framework/internal/modelgen"
 	"github.com/baibanser/risego-framework/internal/routegen"
+	"github.com/baibanser/risego-framework/internal/schemainspect"
 	"github.com/baibanser/risego-framework/scaffold"
 )
 
@@ -41,6 +47,10 @@ func main() {
 		cmdRouteGen()
 	case "make:controller":
 		cmdMakeController(args)
+	case "db:inspect":
+		cmdDBInspect(args)
+	case "make:model":
+		cmdMakeModel(args)
 	case "version", "-v", "--version":
 		fmt.Println("rise", version)
 	case "help", "-h", "--help":
@@ -66,6 +76,10 @@ func usage() {
         扫描 app/*/controller，生成 route/gen.go（零反射）
   rise make:controller <module/Name>
         生成控制器，并打印注册代码片段
+  rise db:inspect [table...] [--out dir] [--package name] [--schema s] [--force]
+        读数据库表结构，生成 Go 模型（含外键关联）
+  rise make:model [module/]Name
+        生成单个表的模型（表名 = Name 的 snake_case）
   rise version
         查看版本
 `)
@@ -245,6 +259,220 @@ func cmdMakeController(args []string) {
 			fmt.Printf("\n! 生成路由失败，可稍后执行 rise route:gen（%v）\n", genErr)
 		}
 	}
+}
+
+// inspectOptions 是 db:inspect / make:model 共用的参数。
+type inspectOptions struct {
+	Out     string
+	Package string
+	Schema  string
+	Force   bool
+	Tables  []string
+}
+
+// cmdDBInspect 读库结构生成模型。
+func cmdDBInspect(args []string) {
+	requireAppDir()
+	opt := parseInspectArgs(args)
+
+	if _, err := runInspect(opt); err != nil {
+		fatal(err.Error())
+	}
+}
+
+// cmdMakeModel 生成单个表的模型（对应 ThinkPHP 的 make:model）。
+//
+//	rise make:model index/User   → 表 user，输出 app/index/model/user.go
+func cmdMakeModel(args []string) {
+	requireAppDir()
+
+	var positional []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			fatal("未知参数: " + a + "（make:model 只接受 [module/]Name）")
+		}
+		positional = append(positional, a)
+	}
+	if len(positional) == 0 {
+		fatal("用法: rise make:model [module/]Name")
+	}
+
+	module, name := "index", positional[0]
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		module, name = name[:i], name[i+1:]
+	}
+	if module == "" || name == "" {
+		fatal("参数格式应为 [module/]Name，例如 index/User")
+	}
+
+	table := modelgen.Snake(name)
+	out := filepath.Join("app", module, "model")
+
+	opt := inspectOptions{
+		Out:    out,
+		Tables: []string{table},
+	}
+
+	fmt.Printf("表 %-20s → %s\n", table, out)
+
+	n, err := runInspect(opt)
+	if err != nil {
+		// 表不存在的概率远高于其他错误，单独给一句可操作的建议
+		if strings.Contains(err.Error(), "表不存在") {
+			fatal(err.Error() + "\n  先确认表名（rise db:inspect 可列出全部表），或直接改 config/database.yaml 的库名")
+		}
+		fatal(err.Error())
+	}
+	if n > 0 {
+		fmt.Printf("\n下一步：在控制器里用 orm.Of[%s](conn) 查询，或手写关联方法。\n", name)
+	}
+}
+
+func parseInspectArgs(args []string) inspectOptions {
+	opt := inspectOptions{Out: "app/model", Schema: "public"}
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--force" || a == "-f":
+			opt.Force = true
+		case a == "--out" || a == "-o":
+			i++
+			if i < len(args) {
+				opt.Out = args[i]
+			}
+		case a == "--package" || a == "-p":
+			i++
+			if i < len(args) {
+				opt.Package = args[i]
+			}
+		case a == "--schema":
+			i++
+			if i < len(args) {
+				opt.Schema = args[i]
+			}
+		case strings.HasPrefix(a, "--out="):
+			opt.Out = strings.TrimPrefix(a, "--out=")
+		case strings.HasPrefix(a, "--package="):
+			opt.Package = strings.TrimPrefix(a, "--package=")
+		case strings.HasPrefix(a, "--schema="):
+			opt.Schema = strings.TrimPrefix(a, "--schema=")
+		case strings.HasPrefix(a, "-"):
+			fatal("未知参数: " + a)
+		default:
+			opt.Tables = append(opt.Tables, a)
+		}
+	}
+
+	if opt.Package == "" {
+		opt.Package = filepath.Base(opt.Out)
+	}
+	return opt
+}
+
+// runInspect 扫描并写文件，返回生成的文件数。
+func runInspect(opt inspectOptions) (int, error) {
+	if opt.Schema == "" {
+		opt.Schema = "public"
+	}
+
+	// 复用应用自身的配置加载：CLI 与服务器读同一份 config/*.yaml。
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(".")); err != nil {
+		return 0, fmt.Errorf("加载配置失败: %w", err)
+	}
+	defer app.Close()
+
+	conn, err := app.DB()
+	if err != nil {
+		return 0, fmt.Errorf("连接数据库失败: %w（检查 config/database.yaml）", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	s, err := schemainspect.Inspect(ctx, conn, opt.Schema)
+	if err != nil {
+		return 0, err
+	}
+
+	if len(opt.Tables) > 0 {
+		want := map[string]bool{}
+		for _, t := range opt.Tables {
+			want[t] = true
+		}
+		var kept []schemainspect.Table
+		for _, t := range s.Tables {
+			if want[t.Name] {
+				kept = append(kept, t)
+				delete(want, t.Name)
+			}
+		}
+		if len(want) > 0 {
+			var missing []string
+			for t := range want {
+				missing = append(missing, t)
+			}
+			sort.Strings(missing)
+			return 0, fmt.Errorf("表不存在: %s", strings.Join(missing, ", "))
+		}
+		s.Tables = kept
+	}
+
+	cols := 0
+	selected := map[string]bool{}
+	for _, t := range s.Tables {
+		cols += len(t.Columns)
+		selected[t.Name] = true
+	}
+
+	// 外键只统计涉及本次生成表的那些，否则 make:model 单表也会报全库的数字
+	fks := 0
+	for _, fk := range s.FKs {
+		if selected[fk.FromTable] || selected[fk.ToTable] {
+			fks++
+		}
+	}
+	fmt.Printf("扫描 schema %s：%d 张表，%d 个字段，%d 条外键\n", opt.Schema, len(s.Tables), cols, fks)
+
+	if len(s.Tables) == 0 {
+		return 0, nil
+	}
+
+	files, err := modelgen.Generate(s, modelgen.Options{
+		Package:       opt.Package,
+		FrameworkPath: frameworkID,
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	if err := os.MkdirAll(opt.Out, 0o755); err != nil {
+		return 0, fmt.Errorf("创建目录失败: %w", err)
+	}
+
+	created, skipped := 0, 0
+	for _, f := range files {
+		path := filepath.Join(opt.Out, f.Path)
+
+		if _, err := os.Stat(path); err == nil && !opt.Force {
+			fmt.Printf("  跳过 %s（已存在；--force 覆盖）\n", path)
+			skipped++
+			continue
+		}
+		if err := os.WriteFile(path, f.Content, 0o644); err != nil {
+			return created, fmt.Errorf("写入失败 %s: %w", path, err)
+		}
+		fmt.Printf("  + %s\n", path)
+		created++
+	}
+
+	if skipped > 0 {
+		fmt.Printf("\n共 %d 个文件：新建 %d，跳过 %d\n", len(files), created, skipped)
+	}
+	fmt.Println("\n类型名由表名单数化推测，不对就直接改（TableName 返回的是字面表名，改名不影响映射）。")
+	fmt.Println("生成后请执行 go build ./... 检查——类型映射可能有需要手工调整的地方（注释里标了）。")
+	return created, nil
 }
 
 func requireAppDir() {

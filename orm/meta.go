@@ -69,6 +69,16 @@ func metaOf(t reflect.Type) *meta {
 	return m
 }
 
+// TableNamer 允许模型覆盖推断出的表名（对应 ThinkPHP 的 protected $table）。
+//
+//	func (Post) TableName() string { return "posts" }
+//
+// 没有它，表名只能等于类型名的 snake_case——类型叫 Post 表就必须叫 post，
+// 遇到既有库（表名是复数、带前缀）就无路可走。
+type TableNamer interface {
+	TableName() string
+}
+
 func buildMeta(t reflect.Type) *meta {
 	m := &meta{
 		Table:         snake(t.Name()),
@@ -83,6 +93,13 @@ func buildMeta(t reflect.Type) *meta {
 		Getters:       map[string]int{},
 		Setters:       map[string]int{},
 		Relations:     map[string]int{},
+	}
+
+	// 表名覆盖必须是「启动期一次」：meta 有缓存，运行期不再反射。
+	if tn, ok := reflect.New(t).Interface().(TableNamer); ok {
+		if name := tn.TableName(); name != "" {
+			m.Table = name
+		}
 	}
 
 	for i := range t.NumField() {

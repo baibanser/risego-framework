@@ -1,6 +1,7 @@
 package orm_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/baibanser/risego-framework/db/mock"
@@ -72,5 +73,30 @@ func TestVirtualGetterRespectsVisible(t *testing.T) {
 	m := tk.ToMap()
 	if len(m) != 1 || m["id"] == nil {
 		t.Fatalf("visible 白名单应只保留 id: %#v", m)
+	}
+}
+
+// 表名覆盖：类型名 Post 对应表 posts（既有库常见形态）。
+type article struct {
+	orm.Base
+	ID int64 `db:"id" pk:"true"`
+}
+
+func (article) TableName() string { return "articles" }
+
+func TestTableNameOverride(t *testing.T) {
+	conn := &mock.Conn{
+		Columns: []string{"id"},
+		Data:    [][]any{{int64(9)}},
+	}
+
+	// 查询应作用在 articles 上，而不是推断出来的 article
+	if _, err := orm.Of[article](conn).Find(); err != nil {
+		t.Fatal(err)
+	}
+
+	want := `SELECT * FROM "articles"`
+	if got := conn.LastSQL(); !strings.HasPrefix(got, want) {
+		t.Fatalf("表名覆盖未生效\nwant: %s*\n got: %s", want, got)
 	}
 }

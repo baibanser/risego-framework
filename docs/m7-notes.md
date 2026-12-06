@@ -2,8 +2,9 @@
 
 > 日期：2026-12-06 · 目标：CLI 内核、脚手架、控制器/模型生成、路由生成
 
-已完成：`rise new` / `rise run` / `rise route:list` / `rise make:controller` / **`rise route:gen`**。
-待完成：`rise make:model`、`db:inspect`、交互式确认。
+已完成：`rise new` / `rise run` / `rise route:list` / `rise make:controller` / **`rise route:gen`** /
+**`rise db:inspect`** / **`rise make:model`**。
+待完成：`rise console`（自定义命令注册）、交互式确认。
 
 ---
 
@@ -136,3 +137,133 @@ GET  /hello/rise    → Hello, rise                   200   ← 手写
 
 最后一项值得补：如果用户把 `RegisterControllers(app)` 删了，生成的路由会静默失效。
 计划在 `route:gen` 结束时检查一次并提示。
+
+---
+
+## 八、db:inspect：从现有库逆向生成模型（第二批）
+
+### 8.1 为什么这是迁移场景的关键工具
+
+迁移一个跑了三年的 TP 项目，最枯燥的不是改控制器，是**把 50 张表抄成 50 个结构体**。抄错一个字段类型，要等到某次查询才炸。
+
+```bash
+rise db:inspect                    # 全部表，输出 app/model
+rise db:inspect post comment       # 只生成指定表
+rise make:model index/Post         # 单表，输出 app/index/model
+```
+
+### 8.2 生成的不只是字段
+
+从 `pg_catalog` 读到的东西比 `information_schema.columns` 多，于是能生成：
+
+| 来源 | 生成物 |
+|---|---|
+| 主键 | `pk:"true"` |
+| 可空列 | 指针类型 `*string` / `*time.Time` |
+| `jsonb` / `json` | `map[string]any` + `cast:"json"` |
+| `text[]` | `[]string` |
+| `numeric` | `float64` + 注释「金额建议存整数分」 |
+| `deleted_at` | 嵌入 `orm.SoftDeletes`，且不重复生成字段 |
+| 列注释 | 字段注释 |
+| 外键（本表持有） | `BelongsTo` 方法 |
+| 外键（他表指向本表） | `HasMany` 方法 |
+| 类型名 ≠ 表名 | `TableName()` 方法 |
+
+实测一张 `post` + 一张 `comment`（带一条外键）的结果：
+
+```go
+type Post struct {
+	orm.Base
+	orm.SoftDeletes
+
+	ID        int64     `db:"id" pk:"true"`
+	Title     string    `db:"title"`
+	Body      string    `db:"body"`
+	Status    int       `db:"status"`
+	CreatedAt time.Time `db:"created_at"`
+	UpdatedAt time.Time `db:"updated_at"`
+}
+
+// Comments 一对多：comment.post_id → post.id。
+func (m *Post) Comments() *orm.HasMany[Comment] {
+	return orm.HasManyOf[Comment](m, "comments", "post_id", "id")
+}
+```
+
+`Comment` 那边自动得到 `func (m *Comment) Post() *orm.BelongsTo[Post]`。**双向关联都由一条外键推出**，用户不用手写。
+
+### 8.3 为什么可空列要用指针
+
+数据库的 `NULL` 和 Go 的零值语义不同：
+
+```
+score INT NULL
+  → 0      表示「分数是 0」
+  → NULL   表示「还没评分」
+```
+
+用 `int` 就分不出来了。所以生成 `*int`。
+
+这要求 `orm.setField` 支持指针目标（原先只处理值类型，遇到 `*string` 直接报 `cannot assign`）。补的实现是：nil 保持 nil，非 nil 时 `reflect.New` 分配再递归填充——`*time.Time`、`*bool` 都能覆盖。
+
+**但要克制**：只给「零值有歧义」的类型加指针。`map`/`slice`/`[]byte` 的 nil 本身就表达了空，再加一层指针纯属噪音，所以它们不加。
+
+### 8.4 表名覆盖：补上漏掉的 `TableName()`
+
+规划里写的是「表名按类型名自动 snake_case」。真跑起来立刻撞墙：表叫 `posts`，类型叫 `Post`，`snake("Post") = "post" ≠ "posts"`——**没有任何办法指定表名**。
+
+TP 里这是 `protected $table`，是模型最常用的配置项之一。补上接口：
+
+```go
+func (Post) TableName() string { return "posts" }
+```
+
+在 `buildMeta` 里做一次类型断言（meta 有缓存，运行期零成本）。生成器只在「类型名 snake 后与表名不一致」时才写这个方法，所以单数表名的项目看不到多余代码。
+
+### 8.5 名字推测的边界
+
+| 规则 | 输入 → 输出 |
+|---|---|
+| 单数化 | `users` → `user`，`categories` → `category`，`addresses` → `address` |
+| 保护词尾 | `status` → `status`（`us` 结尾不当复数），`bus` → `bus` |
+| 缩写大写 | `user_id` → `UserID`，`api_key` → `APIKey` |
+| 复数化（hasMany） | `Comment` → `Comments`，`Category` → `Categories` |
+
+单数化一定会误判（`news` → `new`）。所以：
+
+- `TableName()` 返回的是**字面表名**，用户改类型名不影响映射，随便改。
+- 生成的文件头写明「可以直接修改」，不是 `DO NOT EDIT`——模型本来就要加获取器、校验、业务方法。
+
+### 8.6 两个必须跳过的场景
+
+**同一目标表有多条外键**：`posts.author_id` 和 `posts.editor_id` 都指向 `users`，两个 hasMany 都想叫 `Users`。不猜，直接输出注释让用户命名：
+
+```go
+// posts 有多条外键指向 users，关联方法名需要手工指定：
+//   func (m *User) Xxx() *orm.HasMany[Post] { ... }
+```
+
+**方法名撞上 `orm.Base`**：表叫 `relation`、`save`、`attr` 时不生成关联方法（否则 `Relation` 与 `Base.Relation` 冲突，用户拿到编译错误还不知道为什么）。保留名单里有 15 个名字。
+
+### 8.7 已写文件默认跳过
+
+```bash
+$ rise db:inspect
+  跳过 app/model/post.go（已存在；--force 覆盖）
+```
+
+模型是**要手改的**——加获取器、加校验、加业务方法。所以重跑时默认不覆盖，只在 `--force` 时覆盖。
+
+这与路由生成相反（`route/gen.go` 是纯派生产物，随便覆盖）。区别在于：那个文件用户永远不改，这个文件用户一定会改。
+
+### 8.8 踩坑：`attrelid::regnamespace` 不存在
+
+列查询第一版这么写：
+
+```sql
+JOIN pg_namespace n ON n.oid = a.attrelid::regnamespace
+```
+
+`attrelid` 是**表**的 OID，`regnamespace` 是**命名空间**的 OID——这个 cast 不存在。有意思的是它不报错，只是查询返回 0 行，于是输出「2 张表，0 个字段」。
+
+修法老老实实 JOIN `pg_class` 拿 `relnamespace`。教训：**SQL 里的类型转换写错了，PostgreSQL 有时会静默不返回数据**，必须验证结果非空，不能只看「没报错」。

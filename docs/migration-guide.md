@@ -377,7 +377,7 @@ err = u.Save()                               // 只更新变化列
 | TP | RiseGo | 级别 |
 |---|---|---|
 | `class User extends Model` | 结构体 + 嵌入 `orm.Base` | L1 |
-| `protected $table` | tag 或类型名 snake_case | L1 |
+| `protected $table` | 默认类型名 snake_case；不一致时 `TableName() string` | L1 |
 | `protected $pk` | tag `pk:"true"` | L1 |
 | `User::get(1)` | `orm.Of[User](conn).Where("id", 1).Find()` | L1（泛型替代静态） |
 | `User::all()` | `orm.Of[User](conn).Select()` | L1 |
@@ -420,6 +420,36 @@ func (p *Post) GetStatusTextAttr(any) any {
 2. **入参是 `nil`** —— 虚拟字段没有列值可传。要读其他字段就从接收者取（TP 的 `$data` 参数在 Go 里就是「方法接收者」）。
 
 ---
+
+### 2.7.1 最省力的一步：先让工具写模型
+
+迁移一个跑了三年的库，最枯燥的是把 50 张表抄成 50 个结构体。抄错一个类型，要等某次查询才炸。
+
+```bash
+rise db:inspect                  # 全部表 → app/model
+rise db:inspect post comment     # 只生成指定表
+rise make:model index/Post       # 单表 → app/index/model
+```
+
+生成的不只是字段：
+
+| 从库里读到的 | 生成物 |
+|---|---|
+| 主键 | `pk:"true"` |
+| 可空列 | `*string` / `*int` / `*time.Time`（NULL 与零值语义不同） |
+| `jsonb` | `map[string]any` + `cast:"json"` |
+| `text[]` | `[]string` |
+| `deleted_at` | 嵌入 `orm.SoftDeletes`，不重复生成字段 |
+| 列注释 | 字段注释 |
+| 外键（本表持有） | `BelongsTo` 方法 |
+| 外键（他表指向本表） | `HasMany` 方法 |
+| 类型名 ≠ 表名 | `TableName()` 方法 |
+
+一条外键能推出**双向**关联，所以 `Post.Comments()` 和 `Comment.Post()` 都不用写。
+
+已存在的文件默认跳过（模型是要手改的：加获取器、加校验、加业务方法），`--force` 才覆盖。
+
+生成后仍需 `go build ./...` 过一遍——`numeric`、未知类型这类会带注释提示手工调整。
 
 ### 2.8 关联
 
@@ -745,6 +775,7 @@ ctx.Log().Error("x")
 - [ ] `$this->fetch($t, $v)` → `ctx.View(t, v)`，`assign` 全部并入 map
 - [ ] `$validate->check()` → `v.Check()`，注意 **map 顺序**（要固定就加 `Scene`）
 - [ ] `Db::` / `Model::` 静态调用 → `db.Table(conn, ...)` / `orm.Of[T](conn)`
+- [ ] **先跑 `rise db:inspect` 生成模型骨架**，再在上面加获取器/校验（比手抄 50 张表快一个量级）
 - [ ] `$user->posts` → `With("posts")` + `Relation("posts")`
 - [ ] 获取器相关读取 → `Attr("xxx")` 或 `ToMap()`
 
@@ -774,6 +805,7 @@ ctx.Log().Error("x")
 | `undefined: orm.Of` | 缺 import | `"github.com/baibanser/risego-framework/orm"` |
 | 生成的路由 404 | `route/web.go` 里删了 `RegisterControllers(app)` | 加回来，或跑 `rise route:gen` 看提示 |
 | 模板输出 `&lt;p&gt;` | 富文本用了 `{$html}` 没加 `|raw` | `{$html\|raw}` |
+| 查询打到了错误的表 | 类型名 snake 后与表名不一致 | 加 `func (Post) TableName() string { return "posts" }` |
 | 模板变量输出空 | `volist` 里用了根数据路径 | 检查变量名与 `id` 是否一致 |
 
 ---
