@@ -261,10 +261,10 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `switch/case/default` | 同 | 同 | ✅ |
 | `for` | 同 | 同（`seq`，上限 10000） | ✅ |
 | 比较 `eq/neq/gt/lt/egt/elt` | 同 | 同 | ✅ |
-| `heq/nheq` | 同 | — | ❌ |
-| `in/notin/between/notbetween` | 同 | — | ❌ |
+| `heq/nheq` | 同 | 同（严格类型比较，`1` ≠ `"1"`） | ✅ |
+| `in/notin/between/notbetween` | 同 | 同（`value="1,2,3"` 字面量或 `$变量`） | ✅ |
 | `empty/notempty` | 同 | 同 | ✅ |
-| `present/notpresent/defined/notdefined` | 同 | — | ❌ |
+| `present/notpresent/defined/notdefined` | 同 | 同（`present` 非空串；`defined` 仅判存在） | ✅ |
 | `include` | 同 | 同 | ✅ |
 | `extend/block` | 同 | 同（编译期展开） | ✅ |
 | `literal` | 同 | 同 | ✅ |
@@ -348,9 +348,9 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | ORM 模型 | ~98% | 事件钩子细节、`globalScope` |
 | 路由 | ~95% | 路由绑定 `bind`、路由别名 |
 | 请求/响应 | ~85% | `token`、请求缓存、Download |
-| 模板 | ~80% | 5 个标签（in/present/defined/assign/url）；不支持的表达式已改为报错 |
+| 模板 | ~92% | `assign`（数据应在控制器准备）、`url`（用命名路由）、自定义标签库 |
 | 验证器 | ~92% | `activeUrl`、`token`、`method`、IP 白名单 |
-| 横切 | ~99% | 模板剩余标签 |
+| 横切 | ~99% | — |
 | CLI | ~100% | — |
 
-> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL + 域名 + 聚合 + 范围 + upsert + 慢SQL + Trace 批次完成后）
+> 本表最后更新：2026-12-06（P0 + P1 + P2 + URL + 域名 + 聚合 + 范围 + upsert + 慢SQL + Trace + 模板标签批次完成后）

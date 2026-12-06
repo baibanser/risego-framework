@@ -12,7 +12,11 @@ import (
 var knownTags = map[string]bool{
 	"volist": true, "foreach": true, "if": true, "elseif": true, "else": true,
 	"eq": true, "neq": true, "gt": true, "lt": true, "egt": true, "elt": true,
-	"empty": true, "notempty": true, "include": true, "literal": true,
+	"heq": true, "nheq": true,
+	"in": true, "notin": true, "between": true, "notbetween": true,
+	"empty": true, "notempty": true,
+	"present": true, "notpresent": true, "defined": true, "notdefined": true,
+	"include": true, "literal": true,
 	"switch": true, "case": true, "default": true,
 	"block": true, "extend": true, "for": true,
 }
@@ -38,10 +42,18 @@ func (c *Compiler) openTag(body string) {
 		c.tagElseIf(attrs)
 	case "else":
 		c.emit("{{else}}")
-	case "eq", "neq", "gt", "lt", "egt", "elt":
+	case "eq", "neq", "gt", "lt", "egt", "elt", "heq", "nheq":
 		c.tagCompare(strings.ToLower(name), attrs)
+	case "in", "notin":
+		c.tagIn(strings.ToLower(name), attrs)
+	case "between", "notbetween":
+		c.tagBetween(strings.ToLower(name), attrs)
 	case "empty", "notempty":
 		c.tagEmpty(strings.ToLower(name), attrs)
+	case "present", "notpresent":
+		c.tagPresent(strings.ToLower(name), attrs)
+	case "defined", "notdefined":
+		c.tagDefined(strings.ToLower(name), attrs)
 	case "include":
 		c.tagInclude(attrs)
 	case "switch", "case", "default":
@@ -297,7 +309,7 @@ func (c *Compiler) tagCompare(op string, attrs map[string]string) {
 	}
 
 	left := c.valueExpr(name)
-	right := c.argExpr(value)
+	right := c.heqExpr(value)
 
 	var cond string
 	switch op {
@@ -313,6 +325,12 @@ func (c *Compiler) tagCompare(op string, attrs map[string]string) {
 		cond = fmt.Sprintf("ge (num %s) (num %s)", wrapExpr(left), wrapExpr(right))
 	case "elt":
 		cond = fmt.Sprintf("le (num %s) (num %s)", wrapExpr(left), wrapExpr(right))
+	case "heq":
+		// heq 是「严格相等」：类型与值都相同才算。与 eq 的差别主要在
+		// 1 与 "1" —— eq 认为相同，heq 认为不同。
+		cond = fmt.Sprintf("str_eq %s %s", wrapExpr(left), wrapExpr(right))
+	case "nheq":
+		cond = fmt.Sprintf("not (str_eq %s %s)", wrapExpr(left), wrapExpr(right))
 	}
 
 	c.emit("{{if " + cond + "}}")
@@ -427,4 +445,230 @@ func parseAttrs(s string) map[string]string {
 
 func isSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+// tagIn 实现 {in name="status" value="1,2,3"} / {notin}。
+//
+// value 可以是逗号分隔的字面量，也可以是一个变量：
+//
+//	{in name="status" value="1,2,3"}..{/in}
+//	{in name="status" value="$allowed"}..{/in}
+//
+// 判定走 is_in，按字符串形式比较——与 TP 一致，
+// 因为模板里 value 常写字面量，而数据可能是 int。
+func (c *Compiler) tagIn(op string, attrs map[string]string) {
+	name := attrs["name"]
+	value := attrs["value"]
+	if name == "" || value == "" {
+		c.fail("{%s} 需要 name 与 value 属性", op)
+		return
+	}
+
+	left := c.valueExpr(name)
+	right := c.listArgsExpr(value)
+
+	cond := fmt.Sprintf("is_in %s %s", wrapExpr(left), right)
+	if op == "notin" {
+		cond = "not (" + cond + ")"
+	}
+
+	c.emit("{{if " + cond + "}}")
+	c.pushScope()
+	c.stack = append(c.stack, frame{name: op})
+}
+
+// tagBetween 实现 {between name="age" value="18,60"} / {notbetween}。
+//
+// 区间为闭区间（含端点），与 TP 一致。value 必须恰好两段，
+// 多一段少一段都报错——「写错了但能跑」比直接报错更耗调试时间。
+func (c *Compiler) tagBetween(op string, attrs map[string]string) {
+	name := attrs["name"]
+	value := attrs["value"]
+	if name == "" || value == "" {
+		c.fail("{%s} 需要 name 与 value 属性", op)
+		return
+	}
+
+	bounds := splitList(value)
+	if len(bounds) != 2 {
+		c.fail("{%s} 的 value 需要两个值（如 \"18,60\"），实际 %d 个", op, len(bounds))
+		return
+	}
+
+	left := c.valueExpr(name)
+	low := c.scalarExpr(bounds[0])
+	high := c.scalarExpr(bounds[1])
+
+	cond := fmt.Sprintf("is_between %s %s %s",
+		wrapExpr(left), wrapExpr(low), wrapExpr(high))
+	if op == "notbetween" {
+		cond = "not (" + cond + ")"
+	}
+
+	c.emit("{{if " + cond + "}}")
+	c.pushScope()
+	c.stack = append(c.stack, frame{name: op})
+}
+
+// tagPresent 实现 {present name="x"} / {notpresent}。
+//
+// present 要求「有值且非空字符串」，与 TP 定义一致。
+func (c *Compiler) tagPresent(op string, attrs map[string]string) {
+	name := attrs["name"]
+	if name == "" {
+		c.fail("{%s} 缺少 name 属性", op)
+		return
+	}
+
+	expr := fmt.Sprintf("is_present %s", wrapExpr(c.valueExpr(name)))
+	if op == "notpresent" {
+		expr = "not (" + expr + ")"
+	}
+
+	c.emit("{{if " + expr + "}}")
+	c.pushScope()
+	c.stack = append(c.stack, frame{name: op})
+}
+
+// tagDefined 实现 {defined name="x"} / {notdefined}。
+//
+// defined 只问「有没有值」，不管值是否为空——
+// 0、空串、空切片都算「有」。
+func (c *Compiler) tagDefined(op string, attrs map[string]string) {
+	name := attrs["name"]
+	if name == "" {
+		c.fail("{%s} 缺少 name 属性", op)
+		return
+	}
+
+	expr := fmt.Sprintf("is_defined %s", wrapExpr(c.valueExpr(name)))
+	if op == "notdefined" {
+		expr = "not (" + expr + ")"
+	}
+
+	c.emit("{{if " + expr + "}}")
+	c.pushScope()
+	c.stack = append(c.stack, frame{name: op})
+}
+
+// splitList 按逗号切分并去掉空白。
+func splitList(s string) []string {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// listExpr 把标签属性值转成「列表或标量」表达式。
+//
+// 与 argExpr 的差别：argExpr 面对裸词 `1,2,3` 会当成 Go 表达式
+// （结果是 unexpected "," 的解析错误），而标签的 value 属性
+// 里这种写法恰恰是最常见的——它是字面量列表，不是表达式。
+//
+// 规则：
+//   - 以 $ 开头       → 变量，取出来（运行时可能是切片或标量）
+//   - 含逗号          → 字面量列表，切成 []string{"a","b"}
+//   - 数字/true/false → 原样（Go 能直接理解）
+//   - 其他裸词        → 字符串字面量（"x" 而不是函数调用 x）
+//
+// 最后一条是关键：模板里 value="male" 的本意是字符串，
+// 交给 Go 会被当成未定义的函数，编译就失败。
+func (c *Compiler) scalarExpr(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return `""`
+	}
+	if strings.HasPrefix(raw, "$") {
+		return c.valueExpr(raw)
+	}
+	if isGoLiteral(raw) {
+		return raw
+	}
+	// 裸词当字符串：模板里写 value="18" 的本意是数字 18（isGoLiteral 已处理），
+	// 写 value="male" 的本意是字符串 "male"，交给 Go 会当成未定义函数。
+	return quoteGo(raw)
+}
+
+// listArgsExpr 把标签属性值转成「空格分隔的多个参数」，用于 is_in。
+func (c *Compiler) listArgsExpr(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return `""`
+	}
+	if strings.HasPrefix(raw, "$") {
+		return wrapExpr(c.valueExpr(raw))
+	}
+
+	items := splitList(raw)
+	if len(items) == 0 {
+		return `""`
+	}
+
+	var b strings.Builder
+	for i, it := range items {
+		if i > 0 {
+			b.WriteString(" ")
+		}
+		b.WriteString(quoteGo(it))
+	}
+	return b.String()
+}
+
+// heqExpr 处理 heq 的 value：字面量优先，$ 开头才是变量。
+func (c *Compiler) heqExpr(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return `""`
+	}
+	if strings.HasPrefix(raw, "$") {
+		return c.valueExpr(raw)
+	}
+	if isGoLiteral(raw) {
+		return raw
+	}
+	// 裸词当字符串：heq 是「严格相等」，两边类型要一致，
+	// value="x" 明显想比的是字符串 "x"
+	return quoteGo(raw)
+}
+
+// isGoLiteral 判断是否是 Go 能直接理解的数字/布尔字面量。
+func isGoLiteral(s string) bool {
+	if s == "" {
+		return false
+	}
+	switch s {
+	case "true", "false", "nil":
+		return true
+	}
+	// 数字：允许负号与小数点
+	i := 0
+	if s[0] == '-' || s[0] == '+' {
+		i = 1
+	}
+	if i >= len(s) {
+		return false
+	}
+	seenDot := false
+	for ; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case c == '.' && !seenDot:
+			seenDot = true
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// quoteGo 生成 Go 字符串字面量。
+func quoteGo(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	return `"` + s + `"`
 }

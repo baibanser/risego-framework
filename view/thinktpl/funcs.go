@@ -38,6 +38,15 @@ func FuncMap() template.FuncMap {
 		"seq":      seqOf,
 		"slice":    sliceOf,
 		"add":      func(a, b int) int { return a + b },
+
+		// 判断类标签用的辅助函数。放在模板函数表里而不是直接拼
+		// Go 表达式，是因为模板层的容错要求不同：类型不匹配时应判定
+		// 为 false 而不是让整页 500。
+		"is_in":      isInOf,
+		"is_between": isBetweenOf,
+		"is_present": isPresentOf,
+		"is_defined": isDefinedOf,
+		"str_eq":     strEqOf,
 	}
 }
 
@@ -451,4 +460,163 @@ func phpLayout(format string) string {
 		}
 	}
 	return b.String()
+}
+
+// ── 判断类标签的辅助函数 ─────────────────────────────────────────────
+//
+// 这几个函数服务于 {in} / {between} / {present} / {defined} 等标签。
+// 共同原则：类型不匹配或取值失败时返回 false，不 panic——
+// 模板是展示层，一个数据形状不对不该让整页 500。
+
+// isInOf 实现 `v in list`：判断 v 是否在集合里。
+//
+// list 支持切片、数组、以及逗号分隔的字符串（`{in name="status" value="1,2,3"}`）。
+// 比较按字符串形式进行，与 TP 的 in 标签一致——
+// 模板里 value 常写成 `"1,2,3"`，而实际数据可能是 int，
+// 按字符串比才符合直觉。
+func isInOf(v any, list any, rest ...any) bool {
+	items := toListOf(list)
+	items = append(items, rest...)
+	for _, item := range items {
+		if strOf(v) == strOf(item) {
+			return true
+		}
+	}
+	return false
+}
+
+// isBetweenOf 实现 `a <= v <= b`（闭区间，与 TP 一致）。
+//
+// 非数值时返回 false：没法比较大小就说「不在区间里」，
+// 比猜一个结果安全。
+func isBetweenOf(v, low, high any) bool {
+	x, ok1 := toFloatOK(v)
+	lo, ok2 := toFloatOK(low)
+	hi, ok3 := toFloatOK(high)
+	if !ok1 || !ok2 || !ok3 {
+		return false
+	}
+	// 区间端点写反时按「无解」处理，而不是自动交换——
+	// 自动交换会把「配置写错了」掩盖成「能跑但结果怪」
+	return x >= lo && x <= hi
+}
+
+// isPresentOf 实现 {present}：变量已定义且非空字符串。
+//
+// 与 empty 的区别是 TP 的定义：present 要求「有值且不是空串」，
+// 对容器不展开判断。
+func isPresentOf(v any) bool {
+	if v == nil {
+		return false
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.String:
+		return rv.Len() > 0
+	case reflect.Pointer, reflect.Interface:
+		return !rv.IsNil()
+	}
+	return true
+}
+
+// isDefinedOf 实现 {defined}：变量有值（含 0、空串、空切片）。
+//
+// 与 present 的差别：defined 只问「有没有」，不问「空不空」。
+// 模板里拿到 nil 就是没有——Go 没有 PHP 的 isset 那种
+// 「未定义变量」概念，nil 是唯一的「缺失」表示。
+func isDefinedOf(v any) bool {
+	if v == nil {
+		return false
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		return !rv.IsNil()
+	}
+	return true
+}
+
+// strEqOf 实现 {heq}：严格相等（类型与值都相同）。
+//
+// heq 的 h 是「完全」的意思。TP 里 heq 用 === 比较，
+// 而 eq 用 ==。在模板里这个差别主要体现在 1 与 "1"：
+// eq 认为是同一个，heq 认为不是。
+func strEqOf(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	av, bv := reflect.ValueOf(a), reflect.ValueOf(b)
+	if av.Type() != bv.Type() {
+		return false
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
+}
+
+// toListOf 把各种「集合」形态统一成 []any。
+//
+// 支持：切片/数组、逗号分隔字符串、单个值。
+// 逗号分隔是必需的——模板里 `value="1,2,3"` 是最常见的写法。
+func toListOf(v any) []any {
+	if v == nil {
+		return nil
+	}
+
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		out := make([]any, 0, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out = append(out, rv.Index(i).Interface())
+		}
+		return out
+	case reflect.String:
+		parts := strings.Split(rv.String(), ",")
+		out := make([]any, 0, len(parts))
+		for _, p := range parts {
+			out = append(out, strings.TrimSpace(p))
+		}
+		return out
+	}
+	return []any{v}
+}
+
+// toFloatOK 尝试转成 float64，失败时 ok=false。
+//
+// 与 numOf 的分工：numOf 是「尽力转，转不了当 0」（模板输出用，
+// 显示 0 好过显示报错）；toFloatOK 是「转不了就别比」
+// （判断用，把不可比较当成 false，而不是误判成 0 落在区间内）。
+func toFloatOK(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int8:
+		return float64(x), true
+	case int16:
+		return float64(x), true
+	case int32:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case uint:
+		return float64(x), true
+	case uint8:
+		return float64(x), true
+	case uint16:
+		return float64(x), true
+	case uint32:
+		return float64(x), true
+	case uint64:
+		return float64(x), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err != nil {
+			return 0, false
+		}
+		return f, true
+	}
+	return 0, false
 }
