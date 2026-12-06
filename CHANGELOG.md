@@ -3,6 +3,23 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] - 2026-12-06
+
+### 修复
+
+- **container：并发首次解析可能执行两次工厂**。`ResolveContext` 的单飞存在极窄
+  竞态：完成者释放时先清 `s.ready` 再 `close(done)`，另一个早已查过缓存
+  （未命中）的 goroutine 此刻拿到锁，看到 `ready == nil` 会把「刚完成」误判成
+  「没人做过」，再执行一次工厂。窗口只有几条指令，常规压测难复现——CI race
+  模式下被并发解析测试抓到。修复后解析进入循环：`ready == nil` 时在锁内重查
+  instances，等待者唤醒后同样重查，工厂全局只执行一次的承诺重新成立。
+
+### CI
+
+- race 测试步骤失败时留下完整日志（此前失败只有一句 exit code 1，无法定位；
+  本次 container 竞态正是靠它定位的）
+- 新增 docapi 门禁：覆盖矩阵标 ✅ 的 API 必须真实存在于源码
+
 ## [0.2.0] - 2026-12-06
 
 ### 新增

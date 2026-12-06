@@ -32,7 +32,7 @@ const frameworkID = "github.com/baibanser/risego-framework"
 //
 // 用 var 而不是 const，否则 ldflags 改不了——发布二进制里版本号会永远是 dev。
 // 这里的默认值是源码构建（无 ldflags）时的兜底。
-var version = "0.2.0"
+var version = "0.2.1"
 
 func main() {
 	if len(os.Args) < 2 {
