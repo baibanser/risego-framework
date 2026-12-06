@@ -17,6 +17,7 @@ import (
 	"github.com/baibanser/risego-framework/db/pgx"
 	"github.com/baibanser/risego-framework/event"
 	"github.com/baibanser/risego-framework/http/binding"
+	"github.com/baibanser/risego-framework/http/cookie"
 	"github.com/baibanser/risego-framework/http/upload"
 	"github.com/baibanser/risego-framework/internal/token"
 	"github.com/baibanser/risego-framework/lang"
@@ -161,6 +162,36 @@ func (c *Context) Cache() cache.Store {
 		return cache.Default()
 	}
 	return c.app.Cache()
+}
+
+// CookieJar 返回签名 Cookie 读写器（高级用法：需要自定义选项的批量操作）。
+// jar 由 Boot 按 app.key 与 cookie.* 配置构建；未配置密钥时不签名。
+func (c *Context) CookieJar() *cookie.Jar {
+	if c.app == nil {
+		return cookie.New(cookie.Options{})
+	}
+	return c.app.CookieJar()
+}
+
+// Cookie 读取并验签一个 Cookie（对应 TP 的 cookie('name')）。
+//
+// 返回 (值, 是否可信)：不存在或验签失败都是 ok=false——调用方不需要
+// 自己判断签名。未配置 app.key 时返回未签名的原值。
+func (c *Context) Cookie(name string) (string, bool) {
+	return c.CookieJar().Get(c.Request, name)
+}
+
+// SetCookie 签名写入一个 Cookie（对应 TP 的 cookie('name', value)）。
+//
+//	c.SetCookie("theme", "dark", cookie.MaxAge(30*24*time.Hour))
+//	持久化 10 年：c.CookieJar().Forever(c.Writer, "rem_uid", "42")
+func (c *Context) SetCookie(name, value string, opts ...cookie.Option) {
+	c.CookieJar().Value(c.Writer, name, value, opts...)
+}
+
+// DeleteCookie 删除一个 Cookie（对应 TP 的 cookie('name', null)）。
+func (c *Context) DeleteCookie(name string) {
+	c.CookieJar().Delete(c.Writer, name)
 }
 
 // Session 返回当前会话，首次调用时从 Cookie 加载（对应 ThinkPHP 的 session()）。

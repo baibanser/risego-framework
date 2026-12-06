@@ -4,6 +4,16 @@ app:
   debug: true
   addr: 127.0.0.1:8000
 
+  # 底部 Trace 面板（耗时 / SQL 条数与原文 / 路由）：true 且 debug 模式时
+  # Boot 自动挂载。生产环境（env=production 强制 debug=false）不会生效。
+  # 需要面板里显示 SQL 原文请自行挂载 trace.Middleware 并开 LogSQL。
+  trace: false
+
+  # Cookie 签名密钥（HMAC-SHA256）。生成：openssl rand -base64 32
+  # 也可用环境变量 APP_KEY 覆盖（.env 或部署环境注入）。
+  # 不配置时 Cookie 不签名（启动会告警），生产环境必须配置。
+  # key: "改成 32 字节以上的随机串"
+
   # ── URL 约定（与 ThinkPHP 5.1 同名同义）──────────────────────────
   # 伪静态后缀三态：
   #   "html"      只认 .html（多个用 | 分隔，如 "html|shtml"）

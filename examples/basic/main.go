@@ -8,6 +8,9 @@ import (
 
 	rise "github.com/baibanser/risego-framework"
 	"github.com/baibanser/risego-framework/exception"
+
+	// Trace 面板能力：app.trace=true 且 debug 时 Boot 自动挂载。
+	_ "github.com/baibanser/risego-framework/trace"
 )
 
 func main() {

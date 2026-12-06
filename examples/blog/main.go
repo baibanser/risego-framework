@@ -17,6 +17,9 @@ import (
 	rise "github.com/baibanser/risego-framework"
 	"github.com/baibanser/risego-framework/exception"
 
+	// Trace 面板：config/app.yaml 的 app.trace=true 且 debug 时自动挂载。
+	_ "github.com/baibanser/risego-framework/trace"
+
 	"github.com/baibanser/risego-framework/examples/blog/route"
 )
 

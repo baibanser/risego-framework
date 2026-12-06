@@ -22,6 +22,7 @@ import (
 	"github.com/baibanser/risego-framework/db/instrument"
 	"github.com/baibanser/risego-framework/db/pgx"
 	"github.com/baibanser/risego-framework/event"
+	"github.com/baibanser/risego-framework/http/cookie"
 	"github.com/baibanser/risego-framework/internal/radix"
 	"github.com/baibanser/risego-framework/lang"
 	"github.com/baibanser/risego-framework/log"
@@ -81,7 +82,19 @@ type App struct {
 
 	evOnce sync.Once
 	events *event.Bus
+
+	cookieJar *cookie.Jar // 签名 Cookie 读写器（app.key 未配置时不签名）
 }
+
+// traceFactory 由 trace 包在 init 时注册（应用侧 blank import 启用）。
+//
+// 为什么是注册而不是 root 直接 import trace：trace 依赖 rise.Context，
+// root 反向依赖会成环。这是 Go 生态的标准解法（同 database/sql 驱动注册）。
+var traceFactory func(*config.Config) Middleware
+
+// RegisterTraceFactory 注册 trace 面板的构造工厂。由 trace 包调用，业务代码不需要。
+// 工厂拿到配置树，自行决定面板细节（如 database.log_sql 是否驱动 SQL 原文显示）。
+func RegisterTraceFactory(f func(*config.Config) Middleware) { traceFactory = f }
 
 // New 创建一个应用实例。
 func New() *App {
@@ -284,18 +297,18 @@ func (a *App) DB() (*pgx.Conn, error) {
 		}
 
 		// 慢 SQL 告警：默认 200ms 阈值（Web 请求的经验值）。
-		// 配 database.slow_threshold: 0 可关闭。
+		// 配 database.slow_threshold: 0 可关闭慢日志——但观测钩子本身
+		// 仍然安装：它还负责把每条 SQL 转发给请求 ctx 里的
+		// instrument.Sink（trace 面板的 SQL 列表来源）。
 		//
 		// 钩子挂在驱动内部而不是包一层 Conn：App.DB() 返回 *pgx.Conn，
 		// 调用方还要用 StartTrans 等驱动特有方法，包一层接口就取不到了。
 		slow := cfg.Duration("database.slow_threshold", 200*time.Millisecond)
-		if slow > 0 {
-			conn.SetObserver(instrument.New(instrument.Options{
-				SlowThreshold: slow,
-				LogSQL:        cfg.Bool("database.log_sql", false),
-				Logger:        a.Log(),
-			}).Observe)
-		}
+		conn.SetObserver(instrument.New(instrument.Options{
+			SlowThreshold: slow,
+			LogSQL:        cfg.Bool("database.log_sql", false),
+			Logger:        a.Log(),
+		}).Observe)
 
 		a.dbConn = conn
 		a.box.Set("db", a.dbConn)
@@ -305,6 +318,9 @@ func (a *App) DB() (*pgx.Conn, error) {
 
 // IsDebug 报告是否处于调试模式。
 func (a *App) IsDebug() bool { return a.debug }
+
+// CookieJar 返回签名 Cookie 读写器（Boot 按 app.key 与 cookie.* 配置构建）。
+func (a *App) CookieJar() *cookie.Jar { return a.cookieJar }
 
 // SetErrorRenderer 覆盖错误渲染器。
 func (a *App) SetErrorRenderer(r ErrorRenderer) {
@@ -613,6 +629,39 @@ func (a *App) Boot(opts ...Option) error {
 	}
 	a.sessions = sm
 
+	// 7.5 签名 Cookie（对应 TP 的 Cookie 门面）。
+	// 密钥从 app.key 读，.env 里写 APP_KEY=... 即可覆盖。
+	// 注意 ApplyEnv 只覆盖 yaml 里已存在的键——这里显式读环境变量兜底，
+	// 避免「运维设了 APP_KEY 但 yaml 没写 key 键」时静默不签名。
+	secret := cfg.String("app.key")
+	if secret == "" {
+		secret = os.Getenv("APP_KEY")
+	}
+	jarOpt := cookie.Options{
+		Path:   cfg.String("cookie.path", "/"),
+		Domain: cfg.String("cookie.domain"),
+		Secure: cfg.Bool("cookie.secure", false),
+	}
+	switch cfg.String("cookie.samesite", "lax") {
+	case "strict":
+		jarOpt.SameSite = http.SameSiteStrictMode
+	case "none":
+		jarOpt.SameSite = http.SameSiteNoneMode
+	default:
+		jarOpt.SameSite = http.SameSiteLaxMode
+	}
+	if secret == "" {
+		lg.Warn("app.key 未配置，Cookie 不签名——不要在 Cookie 里存需要防篡改的值（生成方式：openssl rand -base64 32）")
+		a.cookieJar = cookie.New(jarOpt)
+	} else {
+		sk, err := cookie.ParseSecret(secret)
+		if err != nil {
+			return fmt.Errorf("boot: app.key: %w", err)
+		}
+		jarOpt.Secret = sk
+		a.cookieJar = cookie.New(jarOpt)
+	}
+
 	// 8. 模板引擎
 	ve := thinktpl.New(resolveDir(o.basePath, cfg.String("view.dir", "view")),
 		thinktpl.WithTagLib(o.taglibs...))
@@ -624,6 +673,22 @@ func (a *App) Boot(opts ...Option) error {
 	thinktpl.SetURLBuilder(func(name string, params map[string]any) string {
 		return a.URL(name, params)
 	})
+
+	// 9. Trace 面板（框架约定：app.trace + debug 自动挂载）。
+	// 中间件按注册顺序执行，这里先挂意味着 trace 在用户后续 Use 的
+	// 中间件（如请求缓存）外侧——面板才能拿到完整响应再追加内容。
+	if cfg.Bool("app.trace", false) {
+		switch {
+		case !a.debug:
+			lg.Warn("app.trace 已开启，但仅 debug 模式生效（app.debug=false，面板未挂载）")
+		case traceFactory == nil:
+			lg.Warn("app.trace 已开启，但 trace 能力未启用——在 main.go 加一行：\n" +
+				"  import _ \"github.com/baibanser/risego-framework/trace\"")
+		default:
+			a.Use(traceFactory(cfg))
+			lg.Info("trace panel enabled")
+		}
+	}
 
 	a.booted.Store(true)
 	SetDefault(a)

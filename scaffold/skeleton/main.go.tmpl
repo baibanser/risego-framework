@@ -7,7 +7,10 @@ import (
 	rise "github.com/baibanser/risego-framework"
 	"github.com/baibanser/risego-framework/console"
 	"github.com/baibanser/risego-framework/exception"
-	"github.com/baibanser/risego-framework/trace"
+
+	// 启用 Trace 面板能力：配合 config/app.yaml 的 app.trace 使用，
+	// debug 模式下 Boot 自动挂载，无需手工 app.Use。
+	_ "github.com/baibanser/risego-framework/trace"
 
 	"__MODULE__/app/cmd"
 	"__MODULE__/route"
@@ -21,12 +24,6 @@ func main() {
 	defer app.Close()
 
 	app.SetErrorRenderer(&exception.Renderer{Debug: app.IsDebug()})
-
-	// 开发期请求追踪面板：页面底部显示总耗时、SQL 条数与耗时分布。
-	//
-	// 只在 debug 模式挂载——面板会把 SQL 原文与参数显示在页面上，
-	// 生产环境开着等于把数据库结构公开展示给访问者。
-	app.Use(trace.Middleware(trace.Options{Enabled: app.IsDebug()}))
 
 	// 路由要在命令之前注册：内置的 route:list 依赖它
 	route.Register(app)

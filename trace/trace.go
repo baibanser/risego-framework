@@ -27,7 +27,23 @@ import (
 	"time"
 
 	"github.com/baibanser/risego-framework"
+	"github.com/baibanser/risego-framework/config"
+	"github.com/baibanser/risego-framework/db/instrument"
 )
+
+// 启用框架约定：应用 blank import 本包后，Boot 检测到 app.trace=true
+// （且 debug 模式）会自动挂载面板——业务代码不再需要手工 app.Use。
+//
+// database.log_sql 同时驱动两处「SQL 原文」：日志附全文、面板显示原文。
+// 一个键管一个语义（开发期要不要暴露 SQL 明细），不另造配置。
+func init() {
+	rise.RegisterTraceFactory(func(cfg *config.Config) rise.Middleware {
+		return Middleware(Options{
+			Enabled: true,
+			LogSQL:  cfg.Bool("database.log_sql", false),
+		})
+	})
+}
 
 // Options 配置面板。
 type Options struct {
@@ -41,8 +57,9 @@ type Options struct {
 	MaxSQLEntries int
 
 	// LogSQL 控制面板里是否显示 SQL 原文（含参数）。
-	// 默认 true —— 开发环境就是要看这个。
-	// 但注意：如果开发库里有真实用户数据，把它设为 false。
+	// 默认 false——只显示表名与耗时。面板会注入每个 HTML 页面，
+	// 默认不把带用户数据的 SQL 原文暴露出去是更安全的默认；
+	// 开发环境想看原文时显式传 true。
 	LogSQL bool
 }
 
@@ -133,6 +150,12 @@ func (c *Collector) AddQuery(sql string, d time.Duration, err error) {
 	})
 }
 
+// RecordSQL 满足 instrument.Sink：驱动观测钩子按 ctx 里的 Sink 全量转发。
+// 语义与 AddQuery 相同，名字分开是为了让两个包各自读起来自然。
+func (c *Collector) RecordSQL(sql string, d time.Duration, err error) {
+	c.AddQuery(sql, d, err)
+}
+
 // Queries 返回已记录的 SQL 副本。
 func (c *Collector) Queries() []Query {
 	c.mu.Lock()
@@ -218,8 +241,13 @@ func Middleware(opt Options) rise.Middleware {
 func (r *responseRecorder) FlushResponse(err error) { r.finish(err) }
 
 // contextWithCollector 把 collector 放进 context。
+//
+// 同时以 instrument.Sink 身份注册：驱动观测钩子（慢 SQL 那条链路）
+// 会按 ctx 转发每一条 SQL 到这里——这是面板里 SQL 列表的唯一来源。
+// 查询必须带着请求 ctx 执行（db.Query.WithContext / Model.WithContext），
+// 用 context.Background() 的查询不会出现在面板里。
 func contextWithCollector(ctx context.Context, col *Collector) context.Context {
-	return context.WithValue(ctx, collectorKey{}, col)
+	return instrument.WithSink(context.WithValue(ctx, collectorKey{}, col), col)
 }
 
 // responseRecorder 缓冲响应，以便在 HTML 末尾插入面板。

@@ -18,6 +18,9 @@ import (
 	"github.com/baibanser/risego-framework/console"
 	"github.com/baibanser/risego-framework/exception"
 
+	// Trace 面板能力：app.trace=true 且 debug 时 Boot 自动挂载。
+	_ "github.com/baibanser/risego-framework/trace"
+
 	"github.com/baibanser/risego-framework/examples/shop/route"
 )
 
