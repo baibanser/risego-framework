@@ -365,6 +365,39 @@ container(291)/config(425)/event(259)/lang(359)/log(267)/trace(546)/exception(12
 ### 验证
 教训：httptest.ResponseRecorder 允许迟到 WriteHeader 覆盖，状态码类断言必须用 httptest.NewServer 真机验证（T-c 因此两轮才坐实）；responseRecorder 内嵌接口类型，内层 Unwrap 不自动提升，必须显式转发。临时验证已删；正式回归 +10；全量 -race 绿、check.sh 11 项全绿。
 
+## T4 会话与缓存审查记录（2026-12-08，随审随修）
+
+### 审查面
+session（session.go/store.go/flash.go 836 行）+ cache（cache.go/store.go/redis.go/tag.go/codec.go 863 行）。
+
+### 正面结论
+- **session 内存驱动并发语义**：Read 返回副本（map 不越锁边界）、过期升级写锁复查防误删、上限驱逐 min-scan——memory_race_test 覆盖到位
+- **Regenerate 轮换语义完整**：旧 ID Commit 时销毁（不留双活窗口）、连轮两次只记第一个旧 ID、轮换强制 dirty 保证重发 Cookie——会话固定防线标准实现
+- **commitSession 保守失败**：oldID destroy 失败直接返回错误，不写新记录不发 Cookie
+- **cache.Memory 驻留语义**：decoded 驻留省重复解码，只读约定有明确注释；Increment 保留 TTL（限流窗口不复活）
+- **tag 装饰器设计**：不改 Store 接口（第三方驱动友好）、索引键前缀隔离、幂等登记、读改写竞态已注释（与 TP 一致）
+- **codec 类型标签**：基础类型精确保留，结构体→map 有明确文档
+
+### 坐实并修复（3 项）
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| S-13 | P1 | session.File/cache.File 原子写用固定 `path+".tmp"`——同键并发写入交错：A rename 移走 B 的内容，B rename ENOENT 报错（**实测 32 路并发 28 路失败**，前端并发 AJAX 常态下文件驱动几乎必炸） | os.CreateTemp 唯一临时文件 + defer Remove，rename 原子性恢复 |
+| CF-1 | P2 | cache.File.Increment 用 `Set(key, cur, 0)` 写回——TTL 重置为永不过期（Memory 是保留语义，正是 Memory 注释里的「限流窗口永生键」事故） | 读原条目 Expire 保留写回，三驱动语义对齐 |
+| K-2 | P2 | codec 缺 uint8/uint16 分支 → 走 JSON 退化为 float64，类型断言静默失败 | 补 tInt 分支 |
+
+### AR6 评估（挂档项裁决建议）
+双 go-redis 连接确认（session/store.go NewRedis 与 cache/redis.go NewRedis 各自 redis.NewClient，两套 RedisOptions 重复类型）。**触发条件（下一个 Redis 能力出现前）已到**——第三个 Redis 能力出现前建共享工厂成本最低。建议：session/cache 各自保留 RedisOptions（配置面不动），底层 client 由共享工厂创建（放哪个包待裁决：新建 internal/redisfactory 或挂 cache 导出）。待用户裁决后单独立项。
+
+### 登记不改（O/待议）
+- F-1：session Reflash 是事实 no-op（保留是默认行为），与 Laravel「恢复已读 flash」语义不同且无法实现恢复——补注释澄清
+- C-7：cache.File 无过期清扫 janitor（session.File 有 sweep）——过期文件只靠恰好被 Get，O 登记
+- C-8：cache.File.Clear 不清 .tmp 残留（修复 S-13 后残留消失，旧 .tmp 仍在）——O 登记
+- T-3：tag 索引僵尸键累积（键过期索引不清理）——已有注释权衡，Clear 时会清
+- S-14：session Redis/Manager 的 ttl=0 语义（永不过期 vs 默认）——Manager 层默认 2h 兜底，登记
+
+### 验证
+临时验证 3 项（CF-1/K-2/S-13 坐实，S-13 数据触目：28/32）已删；正式回归 +4（session 并发 Write 32 路、cache 并发 Set 32 路、Increment TTL 保留、uint8/16 往返）；全量 -race 绿、check.sh 11 项全绿。
+
 ## 四、执行顺序与验证手段
 
 ```
@@ -387,7 +420,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 | T1 路由 | ✅ 完成（R0–R7） | 终版分级清单见 §三 T1 汇总：P0×2、P1×7、P2×10、O×4，附修复批次建议（Fix-1/2/3/O） | **Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；**Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；**Fix-2 已落地**（2026-12-08）：Y2（注册期 panic）/Y3（add 去重）/Y7（内核 HEAD→GET 回退 + Allow 补 HEAD + moduleHandler 条件）/A1（别名重注册桶清理）/A2（静态别名尾斜杠）/U1（URL 参数含 / 返回空串）+ F3 内核测试扩至 12 项，check.sh 11 项全绿；**Fix-3 已落地**（2026-12-08）：Y8 剩余面（Name 重名 panic）/A3（参数数不匹配 panic）/A4（根路径别名）/D2（协议相对 Referer 拒绝）/D5（string 位置无关）/G1（routegen 约定布局校验）+ Y1 文档修正（radix 包注释 + coverage-matrix 虚标改 ❌），待议项 F1/F10/TP 反查已补边界注释；check.sh 11 项全绿；剩余 O 批（Y6/F2/U3/F11）随 bench-check 评估 |
 | T2 HTTP 核心 | 未开始 | — | |
 | T3 横切 | ✅ 完成 | container singleflight 核对通过（历史竞态无重演）；AR5 挂档受控；坐实修复 6 项（panic 兜底被缓冲 writer 击穿 P1×2、trace 大响应状态码、event once 通配、config.Bool 数字、lang.Clone 竞态），exception 零测试已补 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
-| T4 会话缓存 | 未开始 | — | |
+| T4 会话缓存 | ✅ 完成 | AR6 评估：触发条件已到，双 go-redis 连接确认，共享工厂建议待裁决；坐实修复 3 项（文件驱动同键并发写 ENOENT P1——实测 28/32 失败、File.Increment 重置 TTL、codec 缺 uint8/16），见 §三 T4 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T5 HTTP 组件 | 未开始 | — | |
 | T6 数据层 | 未开始 | — | 可拆 db/orm 两批 |
 | T7 视图模板 | 未开始 | — | |
