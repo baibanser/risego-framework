@@ -135,6 +135,22 @@
 - **写入语句缺表名报错难懂（P3）**：Update/Delete/SetInc/InsertAll
   未设表名时生成 `UPDATE  SET` 让数据库报语法错。现统一返回
   明确的 `table not set` 错误。
+- **聚合与写入方法绕过 prepareQuery（P1）**：orm 的
+  Sum/Min/Max/Avg/Column/SetInc/SetDec/InsertMap/InsertAllMap 直接走
+  内部查询对象，范围方法拼错名时错误静默、条件全丢——实测
+  `Scope("typo").SetInc("age")` 会生成无 WHERE 的全表 UPDATE。
+  现聚合方法走 prepareQuery（含全局范围），写入方法执行前检查
+  范围错误（行为变更：拼错范围名不再静默）。
+- **paginate 分页条 href 注入（P2）**：HTML() 把请求 Path 未转义
+  拼进 href，Path 含引号（如 %22 解码后）会截断属性注入事件处理器。
+  现 href 经 html 转义。
+- **cast:"bool" 配置错误 panic（P2）**：bool cast 标在非 bool 字段上，
+  解码/编码双向直接 panic（reflect: SetBool on string Value）打穿请求。
+  现双向校验字段类型返回明确错误；顺带修复 array cast 对非 string
+  元素切片的 SetString panic。
+- **ToMap 丢弃已预载关联（P2）**：With("posts") 预载后 ToMap 输出
+  不含 posts，与 TP 的 toArray 语义不一致。现输出已预载关联（键为
+  关联名），子模型递归 ToMap，受 hidden/visible 约束。
 
 ## [0.4.0] - 2026-12-08
 

@@ -454,7 +454,32 @@ binding(256) + cookie(209) + csrf(127) + upload(433) + reqcache(207) + pprof(60)
 - CH-O1：Chunk（OFFSET 翻页）无排序时页界不稳（跳行/重复）——TP 同语义；已在 Chunk 文档补警告，引导用 ChunkByID
 - IA-O1：InsertAll 超过绑定参数上限分块后，PG 无 LastInsertID，返回 0——文档已说明「无事务时块间非原子」，ID 语义登记
 
-### R2：orm + paginate（待开始）
+### R2：orm + paginate（2026-12-08 完成）
+
+范围：orm 全部 17 文件（4,418 行）+ paginate（202 行）。
+
+#### 核对通过
+- **meta 缓存体系**：每类型构建一次，运行期只查表；TableNamer/GlobalScoper 启动期反射一次；snake 转换处理 UserID→user_id 边界
+- **模型事件 10 钩子**：接口编译期校验；update 先算差异无变化不触发事件（比 TP 更严格，注释已说明）；before_write 后重算差异
+- **脏检查**：快照取「可写库形式」（encode 后）而非 Go 值——map/slice 引用类型陷阱已在注释与实现双处理
+- **关联预载**：IN 键集按 65535 分块（preloadIn/countByForeign/BelongsToMany.load）；BelongsTo.count 回库验证悬空外键返回 0；withCount 与 preload 软删除口径一致（B5.2 已有回归）
+- **聚合注入面**：WithSum/Max/Min/Avg 列名过 validColumnName 白名单 + 方言引号；SUM/AVG numeric 字符串归一化；NULL 组跳过不记 0
+- **范围/搜索器**：参数类型 assignable 校验 + 数值宽松转换，静默零值被拦截；搜索器缺方法静默跳过（TP 语义）
+- **paginate**：LastPage 溢出安全、Links 候选集法（不遍历百万页）、第 1 页不带分页参数、URL() 对查询串经 url.Values.Encode() 转义
+
+#### 坐实并修复（4 项）
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| AGG-1 | **P1** | **聚合与写入方法绕过 prepareQuery**——Sum/Min/Max/Avg/Column/SetInc/SetDec 直接走 m.q。探针实测 `Scope("nope").Sum("age")` 静默执行且条件全丢；`.SetInc("age")` 生成**无 WHERE 的全表 UPDATE**（数据事故级）。违反「绝不静默丢条件」立场 | Sum/Min/Max/Avg/Column 走 prepareQuery（含全局范围）；SetInc/SetDec/InsertMap/InsertAllMap 先 checkScopeErr（写入不应用查询范围语义） |
+| PAG-1 | P2 | paginate `HTML()` 把 URL（含 Path）未转义拼进 href——探针实测 `?x=` 引号截断属性注入事件处理器。Path 来自 `c.URL.Path`，`%22` 解码后可含引号；WithContext 是公开 API | href 经 template.HTMLEscapeString 转义 |
+| CAST-1 | P2 | cast:"bool" 配在非 bool 字段上 **decode/encode 双向 panic**（reflect: SetBool on string Value）——配置错误打穿请求。CastTimestamp 有类型检查，CastBool 漏了 | 双向补 Kind 校验返回明确错误；顺带修复 CastArray 的 []string 分支对非 string 元素 SetString panic |
+| TMAP-1 | P2 | **ToMap 丢弃已预载关联**——b.relations 完全没进输出。TP 的 toArray 包含关联，框架对齐立场一贯（虚拟字段都已补齐）；`With("posts").Select()` 后 ToMap 丢 posts | ToMap 输出已预载关联（键=关联名），子模型递归 ToMap，受 hidden/visible 约束；零查询语义保持（只输出已加载的） |
+
+#### 登记不改（O/待议）
+- REL-O1：HasManyThrough.load / MorphMany.load / MorphOne.preload / aggregate* 的 WhereIn 未分块（键来自父主键，实际触顶 65535 概率极低；BelongsToMany.load 已分块可作范本）
+- REL-O2：BelongsToMany/HasManyThrough 对端/中间表主键硬编码 "id"（对端主键非 id 时需文档说明限制）
+- REL-O3：HasOne/BelongsTo preload 未命中缓存 nil 后，惰性 Get() 会二次回查（轻微，语义正确）
+- CAST-O1：CastTimestamp encode 不支持 *time.Time 字段（报错信息可再明确）
 
 ## 四、执行顺序与验证手段
 
@@ -480,7 +505,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 | T3 横切 | ✅ 完成 | container singleflight 核对通过（历史竞态无重演）；AR5 挂档受控；坐实修复 6 项（panic 兜底被缓冲 writer 击穿 P1×2、trace 大响应状态码、event once 通配、config.Bool 数字、lang.Clone 竞态），exception 零测试已补 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T4 会话缓存 | ✅ 完成 | AR6 评估：触发条件已到，双 go-redis 连接确认，共享工厂建议待裁决；坐实修复 3 项（文件驱动同键并发写 ENOENT P1——实测 28/32 失败、File.Increment 重置 TTL、codec 缺 uint8/16），见 §三 T4 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T5 HTTP 组件 | ✅ 完成 | CSRF fail-closed/cookie 签名绑名/upload 防线/reqcache 协作全部核对通过；坐实修复 5 项（**reqcache 非 200 状态码丢失 P1——实测 418→200**、X-Rise-Cache 三态补齐、pprof 前缀边界、binding uint 分支、StampName 同秒覆盖），见 §三 T5 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
-| T6 数据层 | 🔶 R1 完成 | R1（db 包 + pgx 驱动）：注入面防线核对通过；坐实修复 4 项（**DoUpdateWhere op 裸拼可注入 P1——探针实测 DROP TABLE 原样渲染**、OnConflict 列重复、事务内 SQL 漏观测、缺表名报错难懂），见 §三 T6；R2（orm + paginate）待开始 | R1 已随审随修（2026-12-08），check.sh 11 项全绿 |
+| T6 数据层 | ✅ 完成 | R1（db 包 + pgx 驱动）：注入面防线核对通过；坐实修复 4 项（**DoUpdateWhere op 裸拼可注入 P1**、OnConflict 列重复、事务内 SQL 漏观测、缺表名报错难懂）。R2（orm + paginate）：模型事件/脏检查/关联预载/聚合注入面核对通过；坐实修复 4 项（**聚合方法绕过 prepareQuery——SetInc 全表 UPDATE P1**、paginate href 注入 P2、cast bool panic P2、ToMap 丢关联 P2），见 §三 T6 | R1+R2 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T7 视图模板 | 未开始 | — | |
 | T8 校验 | 未开始 | — | |
 | T9 工具链 | 未开始 | — | |
