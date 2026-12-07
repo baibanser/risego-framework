@@ -148,6 +148,20 @@
   解码/编码双向直接 panic（reflect: SetBool on string Value）打穿请求。
   现双向校验字段类型返回明确错误；顺带修复 array cast 对非 string
   元素切片的 SetString panic。
+
+### T8 校验审查修复
+
+- **[]any 形式的规则被静默吞掉（P2）**：`[]any{"require","max:25"}`
+  （JSON 配置加载的常见类型）此前整个字段的校验失效且无任何提示，
+  空值也能通过 require。现支持 []any（元素须为字符串），完全不支持的
+  类型与 nil 规则显式报错——「校验被悄悄跳过」比直接报错危险。
+- **validate 缺 uint 系分支 + boolean 语义破坏（P2）**：toFloat/
+  integer/float 规则对 uint 系来源（cache 解码产物）判负；boolean
+  规则对任意整数放行（42 也算布尔）。现补 uint 系，boolean 收紧为
+  TP 语义（0/1/true/false）（行为变更）。
+- **场景名拼错静默回落全字段（P3）**：Check(data, "creat") 场景未
+  注册时静默校验全部字段，本不该参与的字段混进来。现显式报错
+  （行为变更）。
 - **ToMap 丢弃已预载关联（P2）**：With("posts") 预载后 ToMap 输出
   不含 posts，与 TP 的 toArray 语义不一致。现输出已预载关联（键为
   关联名），子模型递归 ToMap，受 hidden/visible 约束。

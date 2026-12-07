@@ -277,12 +277,34 @@ invoke 全局链单闭包设计、serve() panic/flusher/writeTracker 生命周�
 - 模板缓存与热更新语义；编译期/运行期错误呈现。
 - 转义上下文覆盖（HTML/JS/CSS/URL）与 XSS 面。
 
-### T8 校验
+### T8 校验（2026-12-08 完成）
 
-范围：`validate`(1305) + lang 联动。
+范围：`validate`(1,305) + lang 联动。
 
-- 规则串每请求解析的「接受税」（已注释接受，评估重开代价 vs 收益）。
-- unique 规则与 DB 的检查-写入竞态；rules 扩展点 API 一致性；token 规则与 internal/token 对齐。
+**坐实并修复（随审随修 3 项：P2×2 / P3×1）**
+
+- **TYPE-1 (P2)**：toRuleList 对未知类型静默返回 nil——`[]any{"require","max:25"}`（JSON 配置加载的常见类型）整个字段校验失效且无任何提示。探针实测空值通过 require。修复：支持 []any（元素须 string），其他类型显式报错，nil 规则同样报错。
+- **UINT-1 (P2)**：toFloat/ruleInteger/ruleFloat 全部缺 uint 系分支（第三次同类：codec K-2 → binding B-1 → validate），uint64(42) 过 integer 判负；ruleBoolean 对任意 int/int64 放行（42 也算布尔，TP 语义只收 0/1/true/false）。修复：补 uint 系 + boolean 收紧（行为变更）。
+- **SCENE-1 (P3)**：场景名拼错时 fields() 静默回落全字段校验，违反 fail-fast 立场。修复：未注册场景在 Check/CheckAll 显式报错（行为变更）。
+
+**核对通过**
+
+- fail-fast 设计贯彻：未知规则显式报错、unique/token 未注入依赖时明确报错（「去重/CSRF 校验被悄悄跳过」立场与框架一致）
+- token 规则与 internal/token 对齐（常量时间比较、空令牌判负不跳过、校验通过不自动轮换——多标签页场景已文档化）
+- unique 排除自身语法完整（except + exceptField）；value 走 Where 占位符，无注入面
+- CheckAll 对 unique/token 的配置错误冒泡不吞（errors.As 区分）
+- 空值跳过语义对齐 TP（0/false 不算空；requireIf/requireWith/token 例外不跳过）
+- Context.Validate 自动注入 DB/token，开箱即用
+- 「接受税」复核：规则串每请求解析已注释接受，切片形式逃生口已在包注释给出，维持不改
+
+**登记不改（O）**
+
+- unique 检查-写入竞态（TOCTOU）与 TP 相同，已在 checkUnique 文档声明需 DB 唯一索引兜底
+- ruleDate 只认 `2006-01-02`（完整时间用 dateFormat），TP 的 date 更宽松
+- db.Table 不校验表名（表名是代码侧值，与 T6 EXEC-1 立场一致）
+- 消息硬编码中文不走 lang 包（校验消息多语能力可后续评估，当前与 TP 单语默认一致）
+
+**回归测试**：+3（[]any 三态、uint/boolean、场景 fail-fast）。check.sh 11 项全绿。
 
 ### T9 工程化工具链
 
@@ -531,7 +553,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 | T5 HTTP 组件 | ✅ 完成 | CSRF fail-closed/cookie 签名绑名/upload 防线/reqcache 协作全部核对通过；坐实修复 5 项（**reqcache 非 200 状态码丢失 P1——实测 418→200**、X-Rise-Cache 三态补齐、pprof 前缀边界、binding uint 分支、StampName 同秒覆盖），见 §三 T5 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T6 数据层 | ✅ 完成 | R1（db 包 + pgx 驱动）：注入面防线核对通过；坐实修复 4 项（**DoUpdateWhere op 裸拼可注入 P1**、OnConflict 列重复、事务内 SQL 漏观测、缺表名报错难懂）。R2（orm + paginate）：模型事件/脏检查/关联预载/聚合注入面核对通过；坐实修复 4 项（**聚合方法绕过 prepareQuery——SetInc 全表 UPDATE P1**、paginate href 注入 P2、cast bool panic P2、ToMap 丢关联 P2），见 §三 T6 | R1+R2 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T7 视图模板 | ✅ 完成 | 架构核对通过（编译成 html/template 复用其转义、fail-fast 编译期报错、标签库注册期冲突检查、loadNamed 防路径穿越、extend 循环继承阻断）；坐实修复 2 项（volist 变量 offset/length 裸表达式渲染必炸、empty 不支持变量），见 §三 T7 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
-| T8 校验 | 未开始 | — | |
+| T8 校验 | ✅ 完成 | fail-fast 贯彻、token 常量时间对齐、CheckAll 配置错误冒泡核对通过；坐实修复 3 项（**[]any 规则静默吞 P2、uint 系判负 + boolean 语义破坏 P2**、场景拼错静默全字段 P3），见 §三 T8 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T9 工具链 | 未开始 | — | |
 | T10 收口 | 未开始 | — | |
 
