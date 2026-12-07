@@ -210,7 +210,8 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 资源路由 | `Route::resource` | `.Resource(path, rise.Resource{...})`（七动作）；`ResourceOnly`/`ResourceExcept` | ✅ |
 | MISS | `Route::miss` | `app.Miss(...)` | ✅ |
 | 命名 + 反查 | `->name()` / `url()` | `.Name()` / `app.URL()` | ✅ |
-| 变量规则 | `:name` / `[:name]` | 同 | ✅ |
+| 变量规则 | `:name` | `:name` | ✅ |
+| 可选变量 | `[:name]` | —（未实现，勿按 TP 语义迁移；见 full-review-plan-v1.0 Y1） | ❌ |
 | 405 / OPTIONS | 自动 | 同 | ✅ |
 | 域名路由 | `Route::domain` | `Domain(name, fn)`：精确 / `*.example.com` 泛子域 / `*` 兜底；`PanDomain()`、`DomainSuffix()` | ✅ |
 | 控制器绑定（TP bind + 动作） | `Route::bind` | `app.Bind("/blog", &Blog{})`：动作方法批量注册到前缀（GetXxx=GET、其余=任意动词），snake_case 路径，自动命名 `blog.read` | ✅ |
