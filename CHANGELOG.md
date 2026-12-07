@@ -121,6 +121,20 @@
 - **upload.StampName 同秒覆盖（P2）**：同一秒内两个同扩展名上传
   生成完全相同的文件名，Save 对显式名默认覆盖——静默丢文件。现
   文件名加 4 字节 crypto/rand 随机段。
+- **DoUpdateWhere 操作符裸拼（P1）**：ON CONFLICT DO UPDATE WHERE
+  的 op 未走白名单、任意字符串直拼进 SQL（实测含 `; DROP TABLE` 的
+  串原样渲染）。现 op 走值比较白名单，非法操作符记入 buildErr
+  执行时抛出。**行为变更**：原先未校验的任意 op 现在拒绝。
+- **OnConflict 冲突列重复追加（P2）**：Replace 等内部路径在已有
+  声明之上再追加，生成 `ON CONFLICT (a, b, a, b)` 重复目标。现
+  声明自动去重（含用户连续声明）。
+- **事务内 SQL 漏观测（P2）**：pgx.Tx.Query/Exec 不携带 observer，
+  慢 SQL 告警、失败记录、trace Sink 对事务内语句（长事务持锁的
+  重灾区）完全不可见。现钩子随 StartTrans/Transaction/嵌套事务
+  三层透传。
+- **写入语句缺表名报错难懂（P3）**：Update/Delete/SetInc/InsertAll
+  未设表名时生成 `UPDATE  SET` 让数据库报语法错。现统一返回
+  明确的 `table not set` 错误。
 
 ## [0.4.0] - 2026-12-08
 

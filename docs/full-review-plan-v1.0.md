@@ -429,6 +429,33 @@ binding(256) + cookie(209) + csrf(127) + upload(433) + reqcache(207) + pprof(60)
 ### 验证
 临时验证 1 项（RC-1 坐实，418→200）已删；正式回归 +4（非 200 透传、错误页 500 保真、MISS/HIT 标记、uint 系绑定）；StampName 测试随 U-1 更新；全量测试绿、check.sh 11 项全绿。
 
+## T6 数据层审查记录（2026-12-08，随审随修，分 R1/R2 两批）
+
+### R1：db 包（query/where/exec/conflict/replace/cursor + pgx 驱动 + grammar + instrument/mock）
+
+#### 正面结论
+- **注入面防线完整**：操作符双白名单（opAlias/columnOpAlias）、列名 ValidIdent、WhereRaw/Order 明确标注可信输入并提供 OrderSafe 安全通道、IN 空集合恒假不产非法 SQL
+- **绝不静默丢条件**：Cond.err/Query.buildErr 延迟统一抛出、子查询失败上抛（NOT EXISTS 恒真隐患已封）、闭包解析失败透传
+- **B1 占位符续接修复扎实**：EXISTS/UNION/Raw 三路共享 buildSelectAt 序号续接
+- **pgx 驱动质量高**：连接池 + 连通性探测、Transaction defer 回滚 + committed 标记、嵌套事务走 SAVEPOINT、Rollback 容忍 ErrTxClosed、NUMERIC 归一化、observer panic 安全
+- **WhereTime/OrderSafe/WhereColumn 校验失败全部 fail-fast**，与「报表静默丢过滤器比报错更糟」立场一致
+
+#### 坐实并修复（4 项）
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| CF-1 | **P1** | `DoUpdateWhere` 的 op 完全裸拼进 SQL——探针实测 `"= 0; DROP TABLE x; --"` 原样渲染成 `WHERE "counter"."hits" = 0; DROP TABLE x; -- $3`，与框架「拼接位置必须过白名单」立场直接冲突（WhereColumn/OnConflict 列名都有校验，唯独此处没有） | op 走 normalizeOp 白名单并拒绝 IN/BETWEEN/NULL/NOTNULL（与单值签名不符）；**行为变更**：非法 op 记入 buildErr 执行时抛出 |
+| RF-1 | P2 | OnConflict 重复声明不去重——Replace 等内部路径在已有声明之上再追加，实测生成 `ON CONFLICT ("date", "channel", "date", "channel")` | OnConflict 内部对已有列去重（同时修复用户连续声明） |
+| OBS-1 | P2 | pgx Tx.Query/Exec 不携带 observer——**事务内 SQL 全部漏观测**（慢 SQL 告警、失败记录、trace Sink 对长事务盲区） | Tx 结构携带 observe，StartTrans/Transaction/嵌套事务三层透传，Query/Exec 计时触发；正式回归（含嵌套事务） |
+| EXEC-1 | P3 | Update/Delete/incDec/InsertAll 未设置表名时生成 `UPDATE  SET` 这类语句，报数据库难懂的语法错 | 统一补 `table not set` 明确错误，与 buildInsert 对齐 |
+
+#### 登记不改（O/待议）
+- EXEC-O1：UPDATE/DELETE 忽略 Alias——PG 的 UPDATE 别名语义特殊（`UPDATE t AS a SET`），条件里引用别名会 invalid entry；现实用法罕见，登记
+- RN-O1：renumberPlaceholders 会误伤 Raw 字符串字面量中的 `$N`（如 to_char 的 `'$999'`）——Raw 是可信输入且约定 `$1..$k` 对应参数，注释已在；极端场景登记
+- CH-O1：Chunk（OFFSET 翻页）无排序时页界不稳（跳行/重复）——TP 同语义；已在 Chunk 文档补警告，引导用 ChunkByID
+- IA-O1：InsertAll 超过绑定参数上限分块后，PG 无 LastInsertID，返回 0——文档已说明「无事务时块间非原子」，ID 语义登记
+
+### R2：orm + paginate（待开始）
+
 ## 四、执行顺序与验证手段
 
 ```
@@ -453,7 +480,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 | T3 横切 | ✅ 完成 | container singleflight 核对通过（历史竞态无重演）；AR5 挂档受控；坐实修复 6 项（panic 兜底被缓冲 writer 击穿 P1×2、trace 大响应状态码、event once 通配、config.Bool 数字、lang.Clone 竞态），exception 零测试已补 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T4 会话缓存 | ✅ 完成 | AR6 评估：触发条件已到，双 go-redis 连接确认，共享工厂建议待裁决；坐实修复 3 项（文件驱动同键并发写 ENOENT P1——实测 28/32 失败、File.Increment 重置 TTL、codec 缺 uint8/16），见 §三 T4 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T5 HTTP 组件 | ✅ 完成 | CSRF fail-closed/cookie 签名绑名/upload 防线/reqcache 协作全部核对通过；坐实修复 5 项（**reqcache 非 200 状态码丢失 P1——实测 418→200**、X-Rise-Cache 三态补齐、pprof 前缀边界、binding uint 分支、StampName 同秒覆盖），见 §三 T5 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
-| T6 数据层 | 未开始 | — | 可拆 db/orm 两批 |
+| T6 数据层 | 🔶 R1 完成 | R1（db 包 + pgx 驱动）：注入面防线核对通过；坐实修复 4 项（**DoUpdateWhere op 裸拼可注入 P1——探针实测 DROP TABLE 原样渲染**、OnConflict 列重复、事务内 SQL 漏观测、缺表名报错难懂），见 §三 T6；R2（orm + paginate）待开始 | R1 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T7 视图模板 | 未开始 | — | |
 | T8 校验 | 未开始 | — | |
 | T9 工具链 | 未开始 | — | |
