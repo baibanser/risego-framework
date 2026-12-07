@@ -6,10 +6,10 @@
 
 > 用 Go 复刻 ThinkPHP 5.1 的心智模型，而不是翻译它的代码。
 
-**状态：v0.2.0（可迁移）。** 相对 v0.1.0 补齐了迁移缺口——关联聚合
-（`WithSum`/`WithMax`/`WithMin`/`WithAvg`）、查询范围（`scope`/`search`）、
-域名路由、原子 upsert（`OnConflict`）、慢 SQL 告警与 Trace 面板、
-模板判断类标签（`in`/`between`/`present`/`defined`/`heq`）。
+**状态：v0.3.0（可迁移）。** 相对 v0.2.x 补齐了迁移缺口——流式游标
+（`Cursor`）、路由别名、Replace 插入（跨方言 `ON CONFLICT` 翻译）、
+自定义标签库（`thinktpl.TagLib`）、Trace 升格框架约定 + Cookie 签名接线、
+兼容性策略与依赖方向门禁、基准回归门禁。
 
 覆盖率见 [`docs/coverage-matrix.md`](docs/coverage-matrix.md)：对照 ThinkPHP 5.1
 逐行标注实现状态，标 ❌ 的都有理由（要么有意降级，要么在 Go 里有更好的替代）。
@@ -290,7 +290,7 @@ func TestPing(t *testing.T) {
 | M3 | 数据层（pgx + 查询构造器 + 事务 + 真实 PG 验证） | ✅ 完成 |
 | M4 | ORM（关联、时间戳、软删除、获取器） | ✅ 完成（7 类关联 / 嵌套预载 / WithCount） |
 | M5 | 验证器 / 分页 / 上传 / Session / Cache | ✅ 完成 |
-| M6 | TP 模板语法引擎 | 🔄 核心语法齐备：变量/过滤器/volist/foreach/if/switch/for/include/extend ✅ |
+| M6 | TP 模板语法引擎 | ✅ 核心语法齐备（变量/过滤器/volist/foreach/if/switch/for/include/extend/判断类标签）+ 自定义标签库 `TagLib` 扩展机制 |
 | M7 | 控制台 + 代码生成 | ✅ new / run / route:list / make:controller / route:gen / db:inspect / make:model / **console 自定义命令** |
 
 ### M0 的关键结论（已影响设计）
@@ -310,9 +310,13 @@ func TestPing(t *testing.T) {
 ├── group.go           # 路由分组
 ├── config/            # YAML + 点语法 + env 覆盖
 ├── container/         # 服务注册表（并发安全、循环依赖检测）
+├── console/           # 控制台内核（命令注册、选项解析，对应 php think）
+├── event/             # 事件总线（注册式 Listen/Fire，对应 TP Hook）
+├── lang/              # 多语言（lang.Get + 占位符，对应 TP Lang）
 ├── log/               # 分级日志、按日分文件、JSON 输出
 ├── exception/         # 调试错误页（堆栈 + 请求信息）
 ├── risetest/          # 隔离测试应用与请求客户端
+├── trace/             # 开发期 Trace 面板中间件 + 慢 SQL 收集
 ├── db/                # 连接抽象 + 查询构造器
 │   └── mock/          # 录音式驱动（M3 由 pgx 实现同一接口）
 ├── orm/               # Model[T] + 元数据 + Base
@@ -333,7 +337,9 @@ func TestPing(t *testing.T) {
 ├── spikes/            # 4 个可运行的形态验证程序
 ├── examples/basic/    # 最小可运行应用
 ├── examples/blog/     # 迁移指南的配套示例：分页/搜索/关联/验证/模板/缓存
-└── examples/shop/     # 指南的配套示例：事务扣库存/关联预载/会话鉴权
+├── examples/shop/     # 指南的配套示例：事务扣库存/关联预载/会话鉴权
+├── tools/             # 仓库工程门禁（depcheck 依赖方向 / doccheck 弃用标记 / docapi）
+└── scripts/           # 发版前检查（bench-check 基准回归门禁）
 ```
 
 ## 设计原则
