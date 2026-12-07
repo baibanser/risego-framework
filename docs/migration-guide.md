@@ -360,6 +360,8 @@ rows, err := db.Table(conn, "user").Where("status", 1).Order("id desc").Limit(10
 | `whereNull()` / `whereNotNull()` | `WhereNull()` / `WhereNotNull()` |
 | `whereTime('created_at', 'today')` | `WhereTime("created_at", "today")` |
 | `whereRaw()` | `WhereRaw()` |
+| `whereXor()` | `WhereXor()`（PG 无语句级 XOR 关键字，自动展开为布尔等价式） |
+| `where('score', 'exp', Db::raw('score + 1'))` | `WhereRaw("score = score + 1")`（**刻意不收录 `exp`**：表达式字符串绕过参数绑定，`WhereRaw` 语义更明确；运算符别名表里也没有 `exp`，传了会在执行时报错而不是静默丢条件） |
 | 闭包分组 | `WhereGroup(func(c *db.Cond) { ... })` |
 | `field('id,name')` | `Field("id", "name")` |
 | `order('id desc')` | `Order("id desc")` |

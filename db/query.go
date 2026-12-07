@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -58,6 +59,11 @@ type Query struct {
 
 	// conflict 是 INSERT 的冲突处理策略（OnConflict 系列）。
 	conflict *conflict
+
+	// softField 记录软删除条件字段（SoftDeleteScope 设置）。
+	// WithTrashed/OnlyTrashed 靠它精确定位并移除/反转该条件，
+	// 而不是重建查询——重建会把链上已有的业务条件一并丢掉。
+	softField string
 
 	// buildErr 记录链式解析阶段的错误，延迟到执行时抛出，
 	// 这样 Where(...) 仍然可以链式书写而不必每步判错。
@@ -206,6 +212,14 @@ func (q *Query) WhereGroup(fn func(*Cond)) *Query {
 	c := &Cond{}
 	fn(c)
 	n := q.clone()
+	if c.err != nil {
+		// 分组内解析失败：条件全部作废并记入 buildErr，执行时抛出。
+		// 静默丢弃会变成「租户隔离悄悄失效」级别的事故。
+		if n.buildErr == nil {
+			n.buildErr = c.err
+		}
+		return n
+	}
 	n.wheres = append(n.wheres, Expr{Logic: "AND", Kind: KindGroup, Group: c.exprs})
 	return n
 }
@@ -222,6 +236,57 @@ func (q *Query) WhereNull(field string) *Query {
 	n := q.clone()
 	n.wheres = append(n.wheres, Expr{Logic: "AND", Kind: KindNull, Field: field})
 	return n
+}
+
+// SoftDeleteScope 标记软删除作用域：追加 field IS NULL 并记住字段。
+//
+// OnlyTrashed / WithoutSoftDelete 靠这个标记精确定位软删除条件——
+// 用「按字段移除」而不是「重建查询」，链上已有的条件（全局作用域、
+// 租户过滤）不会丢失。
+func (q *Query) SoftDeleteScope(field string) *Query {
+	n := q.clone()
+	n.wheres = append(n.wheres, Expr{Logic: "AND", Kind: KindNull, Field: field})
+	n.softField = field
+	return n
+}
+
+// WithoutSoftDelete 移除软删除条件（保留其余全部条件）。
+// 没有标记过软删除时原样返回。
+func (q *Query) WithoutSoftDelete() *Query {
+	if q.softField == "" {
+		return q
+	}
+	n := q.clone()
+	n.wheres = filterExprs(n.wheres, n.softField, false)
+	n.softField = ""
+	return n
+}
+
+// OnlySoftDelete 把软删除条件反转为 field IS NOT NULL（保留其余全部条件）。
+// 没有标记过软删除时原样返回。
+func (q *Query) OnlySoftDelete() *Query {
+	if q.softField == "" {
+		return q
+	}
+	n := q.clone()
+	n.wheres = filterExprs(n.wheres, n.softField, true)
+	return n
+}
+
+// filterExprs 移除（invert=false）或反转为 IS NOT NULL（invert=true）
+// 所有 KindNull 且字段匹配的条目。
+func filterExprs(exprs []Expr, field string, invert bool) []Expr {
+	out := exprs[:0:0]
+	for _, e := range exprs {
+		if e.Kind == KindNull && e.Field == field {
+			if invert {
+				out = append(out, Expr{Logic: e.Logic, Kind: KindNotNull, Field: field})
+			}
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // WhereNotNull 添加 IS NOT NULL 条件。
@@ -277,27 +342,39 @@ func (q *Query) WhereColumn(a, op, b string) *Query {
 //
 // 回调拿到的是一个独立构造器，直接在其上链式设置（写时复制返回的新值需赋值回去）：
 //
-//	q.WhereExists(func(sub *db.Query) {
-//	    sub = sub.Table(conn, "order").Field("1").WhereColumn("order.uid", "user.id")
+// WhereExists 添加 EXISTS 子查询条件。
+//
+// 回调拿到的是一个独立构造器，在返回值上链式设置（写时复制）：
+//
+//	q.WhereExists(func(sub *db.Query) *db.Query {
+//	    return sub.Table(conn, "order").Field("1").WhereColumn("order.uid", "=", "user.id")
 //	})
 //
-// 由于写时复制，更推荐用 WhereRaw 或直接构造子查询：
-//
-//	sub := db.Table(conn, "order").Field("1").WhereColumn("order.uid", "user.id")
-//	q.whereExistsQuery(sub)
+// 回调返回 nil 视为构造错误：条件记入 buildErr 执行时抛出，
+// 而不是静默丢弃（丢一条 EXISTS 可能等于丢掉整个权限边界）。
 func (q *Query) WhereExists(fn func(*Query) *Query) *Query {
 	sub := fn(New(q.conn))
 	if sub == nil {
-		return q
+		n := q.clone()
+		if n.buildErr == nil {
+			n.buildErr = fmt.Errorf("db: WhereExists 回调返回 nil，子查询条件丢失")
+		}
+		return n
 	}
 	return q.addWhere("AND", sub)
 }
 
 // WhereNotExists 添加 NOT EXISTS 子查询条件。
+//
+// 回调返回 nil 同 WhereExists：记入 buildErr 执行时抛出，不静默丢弃。
 func (q *Query) WhereNotExists(fn func(*Query) *Query) *Query {
 	sub := fn(New(q.conn))
 	if sub == nil {
-		return q
+		n := q.clone()
+		if n.buildErr == nil {
+			n.buildErr = fmt.Errorf("db: WhereNotExists 回调返回 nil，子查询条件丢失")
+		}
+		return n
 	}
 	e, err := parseWhere("AND", sub)
 	n := q.clone()
@@ -313,11 +390,16 @@ func (q *Query) WhereNotExists(fn func(*Query) *Query) *Query {
 // WhereTime 按时间范围过滤（对应 ThinkPHP 的 whereTime）。
 //
 // 支持 today / yesterday / week / month / year，具体 SQL 由方言决定。
+// 规则拼错时记入 buildErr 执行时抛出——报表查询静默丢过滤器比报错更糟。
 func (q *Query) WhereTime(field, rule string) *Query {
 	g := q.grammar()
 	cond, args, ok := g.TimeRange(g.QuoteIdent(field), TimeRule(strings.ToLower(rule)))
 	if !ok {
-		return q
+		n := q.clone()
+		if n.buildErr == nil {
+			n.buildErr = fmt.Errorf("db: 未知 whereTime 规则 %q（支持 today/yesterday/week/month/year）", rule)
+		}
+		return n
 	}
 	return q.WhereRaw("("+cond+")", args...)
 }
@@ -438,8 +520,18 @@ func (q *Query) ToSQL() (string, []any) {
 }
 
 func (q *Query) buildSelect() (string, []any, error) {
+	sql, args, _, err := q.buildSelectAt(0)
+	return sql, args, err
+}
+
+// buildSelectAt 从 start 续接占位符序号渲染 SELECT。
+// start 是「已占用的占位符个数」：本查询生成的第一个占位符是 start+1。
+// EXISTS 子查询、UNION 各臂都通过它续接外层计数——这是 B1 修复的核心：
+// 此前各子构造器独立从 $1 计数，外层带参数时占位符冲突、参数错绑。
+// 返回的 end 是本查询占用的最大序号，供调用方（EXISTS/UNION）继续续接。
+func (q *Query) buildSelectAt(start int) (string, []any, int, error) {
 	if q.table == "" {
-		return "", nil, fmt.Errorf("db: table not set")
+		return "", nil, start, fmt.Errorf("db: table not set")
 	}
 
 	g := q.grammar()
@@ -478,14 +570,14 @@ func (q *Query) buildSelect() (string, []any, error) {
 	}
 
 	var args []any
-	idx := 0
+	idx := start
 
 	if len(q.wheres) > 0 {
 		sb.WriteString(" WHERE ")
-		s, a := q.renderWheres(q.wheres, idx)
+		s, a, end := q.renderWheres(q.wheres, idx)
 		sb.WriteString(s)
 		args = append(args, a...)
-		idx += len(a)
+		idx = end
 	}
 
 	if len(q.groups) > 0 {
@@ -500,10 +592,10 @@ func (q *Query) buildSelect() (string, []any, error) {
 
 	if len(q.havings) > 0 {
 		sb.WriteString(" HAVING ")
-		s, a := q.renderWheres(q.havings, idx)
+		s, a, end := q.renderWheres(q.havings, idx)
 		sb.WriteString(s)
 		args = append(args, a...)
-		idx += len(a)
+		idx = end
 	}
 
 	if len(q.unions) > 0 {
@@ -516,9 +608,11 @@ func (q *Query) buildSelect() (string, []any, error) {
 			if u.Query == nil {
 				continue
 			}
-			usql, uargs, err := u.Query.buildSelect()
+			// 每臂从当前已用序号续接：占位符在整条合并语句里唯一递增，
+			// 不再各自从 $1 起算（B1）。
+			usql, uargs, uend, err := u.Query.buildSelectAt(idx)
 			if err != nil {
-				return "", nil, err
+				return "", nil, start, err
 			}
 			if u.All {
 				ub.WriteString(" UNION ALL (")
@@ -528,6 +622,7 @@ func (q *Query) buildSelect() (string, []any, error) {
 			ub.WriteString(usql)
 			ub.WriteString(")")
 			args = append(args, uargs...)
+			idx = uend
 		}
 		sb.Reset()
 		sb.WriteString(ub.String())
@@ -542,7 +637,34 @@ func (q *Query) buildSelect() (string, []any, error) {
 	}
 	sb.WriteString(g.Pagination(q.limit, q.offset))
 
-	return sb.String(), args, nil
+	return sb.String(), args, idx, nil
+}
+
+// renumberPlaceholders 把 Raw 文本中的 $N 占位符统一平移 offset 个序号。
+// Raw 条件里的 $1..$k 与 k 个参数一一对应，平移后在外层已有参数时也能正确绑定。
+func renumberPlaceholders(raw string, offset int) string {
+	if offset <= 0 {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw) + 8)
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '$' && i+1 < len(raw) && raw[i+1] >= '1' && raw[i+1] <= '9' {
+			j := i + 1
+			n := 0
+			for j < len(raw) && raw[j] >= '0' && raw[j] <= '9' {
+				n = n*10 + int(raw[j]-'0')
+				j++
+			}
+			b.WriteString("$")
+			b.WriteString(strconv.Itoa(n + offset))
+			i = j - 1
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // quoteTableRef 引用表引用：支持 "role r" 这种带别名的写法。
@@ -573,48 +695,90 @@ func quoteTableRef(g Grammar, ref string) string {
 func renderOrder(g Grammar, orders []string) string {
 	out := make([]string, 0, len(orders))
 	for _, o := range orders {
-		o = strings.TrimSpace(o)
-		lower := strings.ToLower(o)
-		switch lower {
-		case "rand()", "random()", "random":
-			out = append(out, "RANDOM()")
-			continue
+		// TP 迁移用户写 Order("id desc, name asc") 是本能行为：
+		// 按顶层逗号拆段（括号内的逗号是表达式的一部分，不拆），
+		// 逐段走「方向词识别 + 引用」。整串加引号会生成非法 SQL。
+		for _, part := range splitTopLevel(o, ',') {
+			out = append(out, renderOrderOne(g, part))
 		}
-		field, dir := o, ""
-		for _, suffix := range []string{" desc", " asc"} {
-			if strings.HasSuffix(strings.ToLower(o), suffix) {
-				field = strings.TrimSpace(o[:len(o)-len(suffix)])
-				dir = strings.ToUpper(strings.TrimSpace(suffix))
-				break
-			}
-		}
-		quoted := g.QuoteIdent(field)
-		if dir != "" {
-			quoted += " " + dir
-		}
-		out = append(out, quoted)
 	}
 	return strings.Join(out, ", ")
 }
 
+// splitTopLevel 按逗号拆分顶层段：括号深度为 0 的逗号才拆分。
+func splitTopLevel(s string, sep byte) []string {
+	var out []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case sep:
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	out = append(out, s[start:])
+	return out
+}
+
+// renderOrderOne 渲染单个排序段：方向词识别 + RANDOM() + 引用。
+func renderOrderOne(g Grammar, o string) string {
+	o = strings.TrimSpace(o)
+	lower := strings.ToLower(o)
+	switch lower {
+	case "rand()", "random()", "random":
+		return "RANDOM()"
+	}
+	field, dir := o, ""
+	for _, suffix := range []string{" desc", " asc"} {
+		if strings.HasSuffix(strings.ToLower(o), suffix) {
+			field = strings.TrimSpace(o[:len(o)-len(suffix)])
+			dir = strings.ToUpper(strings.TrimSpace(suffix))
+			break
+		}
+	}
+	quoted := g.QuoteIdent(field)
+	if dir != "" {
+		quoted += " " + dir
+	}
+	return quoted
+}
+
 // renderWheres 渲染条件链，start 用于续接占位符序号。
-func (q *Query) renderWheres(exprs []Expr, start int) (string, []any) {
-	var sb strings.Builder
-	var args []any
+func (q *Query) renderWheres(exprs []Expr, start int) (string, []any, int) {
 	idx := start
+	var args []any
+	// prev 始终是「已渲染条件的完整文本」：XOR 展开需要拿前文整体做布尔重写。
+	var prev string
 
 	for i, e := range exprs {
-		if i > 0 {
-			sb.WriteString(" ")
-			sb.WriteString(e.Logic)
-			sb.WriteString(" ")
-		}
-		s, a, n := q.renderOne(e, idx)
-		sb.WriteString(s)
+		s, a, end := q.renderOne(e, idx)
 		args = append(args, a...)
-		idx = n
+		idx = end
+
+		if i == 0 {
+			prev = s
+			continue
+		}
+		logic := e.Logic
+		if strings.EqualFold(logic, "XOR") {
+			// PostgreSQL 没有语句级 XOR 关键字。按左结合展开为布尔等价式：
+			//   a XOR b  ≡  (a AND NOT b) OR (NOT a AND b)
+			// 对 NULL 的语义与 MySQL 一致（任一侧 NULL 结果为 NULL，
+			// WHERE 视为不匹配）。占位符按编号绑定，复用无需重排参数。
+			prev = "(( " + prev + " ) AND NOT ( " + s +
+				" )) OR (( NOT ( " + prev + " )) AND ( " + s + " ))"
+			continue
+		}
+		prev = prev + " " + logic + " " + s
 	}
-	return sb.String(), args
+	return prev, args, idx
 }
 
 func (q *Query) renderOne(e Expr, idx int) (string, []any, int) {
@@ -626,11 +790,18 @@ func (q *Query) renderOne(e Expr, idx int) (string, []any, int) {
 
 	switch e.Kind {
 	case KindGroup:
-		s, a := q.renderWheres(e.Group, idx)
-		return "(" + s + ")", a, idx + len(a)
+		s, a, end := q.renderWheres(e.Group, idx)
+		return "(" + s + ")", a, end
 
 	case KindRaw:
-		args := append([]any(nil), e.Args...)
+		args := e.Args
+		// Raw 文本里的 $N 占位符按「调用方写了 $1..$k 对应 k 个参数」的约定
+		// 重编号到当前渲染位置——否则外层已有参数时必然冲突
+		// （这条此前是静默错绑的隐患）。没有参数时文本不动。
+		if len(args) > 0 {
+			args = append([]any(nil), e.Args...)
+			e.Raw = renumberPlaceholders(e.Raw, idx)
+		}
 		return e.Raw, args, idx + len(args)
 
 	case KindExists:
@@ -638,7 +809,7 @@ func (q *Query) renderOne(e Expr, idx int) (string, []any, int) {
 		if !ok || sub == nil {
 			return "1 = 0", nil, idx
 		}
-		sql, args, err := sub.buildSelect()
+		sql, args, end, err := sub.buildSelectAt(idx)
 		if err != nil {
 			return "1 = 0", nil, idx
 		}
@@ -646,7 +817,8 @@ func (q *Query) renderOne(e Expr, idx int) (string, []any, int) {
 		if e.Not {
 			keyword = "NOT EXISTS"
 		}
-		return keyword + " (" + sql + ")", args, idx + len(args)
+		// 子查询的占位符从 idx+1 续接外层计数，end 是子查询用到的最大序号。
+		return keyword + " (" + sql + ")", args, end
 
 	case KindColumn:
 		return g.QuoteIdent(e.Field) + " " + e.Op + " " + g.QuoteIdent(e.Raw), nil, idx

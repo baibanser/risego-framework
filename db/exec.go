@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -56,6 +57,11 @@ func (q *Query) Value(field string) (any, error) {
 	n := q
 	if len(q.fields) == 0 {
 		n = q.Field(field)
+	} else if !slices.Contains(n.fields, field) {
+		// 调用方指名要 field，而已设字段集合里没有它：以指名字段为准。
+		// 此前返回第一列的值，与期望不符时毫无提示。
+		n = n.clone()
+		n.fields = []string{field}
 	}
 	row, err := n.Limit(1).Find()
 	if err != nil {
@@ -192,6 +198,61 @@ func (q *Query) Chunk(size int, fn func(rows []map[string]any) bool) error {
 	}
 }
 
+// ChunkByID 按单调主键游标分块处理（keyset 翻页）。
+//
+//	Where pk > lastID ORDER BY pk LIMIT size
+//
+// 与 Chunk（OFFSET 翻页）的两点差异：
+//  1. 大表不退化——OFFSET 是 O(page·n) 扫描，keyset 每页都是索引直达；
+//  2. 迭代期间其他事务插入/删除不会跳行或重复处理。
+//
+// 要求表有单调递增的 pk 列（默认 "id"）。回调返回 false 提前终止。
+func (q *Query) ChunkByID(size int, fn func(rows []map[string]any) bool) error {
+	return q.ChunkByIDField("id", size, fn)
+}
+
+// ChunkByIDField 同 ChunkByID，但允许指定主键列名。
+func (q *Query) ChunkByIDField(pk string, size int, fn func(rows []map[string]any) bool) error {
+	if size <= 0 {
+		return fmt.Errorf("db: chunk size must be positive")
+	}
+	if pk == "" {
+		return fmt.Errorf("db: chunkByIDField 主键列不能为空")
+	}
+
+	var lastID any
+	first := true
+	for {
+		n := q.clone()
+		// 覆盖调用方的排序与分页——keyset 翻页的语义由本方法全权负责
+		n.orders = nil
+		n.limit = 0
+		n.offset = 0
+		if !first {
+			n = n.Where(pk, ">", lastID)
+		}
+		rows, err := n.Order(pk).Limit(size).Select()
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		last, ok := rows[len(rows)-1][pk]
+		if !ok {
+			return fmt.Errorf("db: chunkByIDField 结果行缺少主键列 %q", pk)
+		}
+		if !fn(rows) {
+			return nil
+		}
+		if len(rows) < size {
+			return nil
+		}
+		lastID = last
+		first = false
+	}
+}
+
 // SetInc 把字段原子自增（对应 ThinkPHP 的 setInc）。
 func (q *Query) SetInc(field string, step ...any) (int64, error) {
 	return q.incDec(field, "+", step)
@@ -230,7 +291,7 @@ func (q *Query) incDec(field, op string, step []any) (int64, error) {
 
 	args := []any{delta}
 	if len(q.wheres) > 0 {
-		s, a := q.renderWheres(q.wheres, 1)
+		s, a, _ := q.renderWheres(q.wheres, 1)
 		sb.WriteString(" WHERE ")
 		sb.WriteString(s)
 		args = append(args, a...)
@@ -258,6 +319,36 @@ func (q *Query) InsertAll(rows []map[string]any) (int64, error) {
 	g := q.grammar()
 	cols := sortedKeys(rows[0])
 
+	// 按绑定参数上限分块：PG 单语句绑定参数上限 65535，
+	// 30 列 × 2000 行就爆（bind message has N parameters）。
+	// 每块一条独立 INSERT；无事务时块间非原子。
+	maxPerStmt := maxBindParams / len(cols)
+	if maxPerStmt == 0 {
+		return 0, fmt.Errorf("db: insertAll 列数 %d 超过单语句绑定参数上限 %d", len(cols), maxBindParams)
+	}
+
+	var totalID int64
+	for start := 0; start < len(rows); start += maxPerStmt {
+		end := start + maxPerStmt
+		if end > len(rows) {
+			end = len(rows)
+		}
+		id, err := q.insertRows(g, cols, rows[start:end])
+		if err != nil {
+			return 0, err
+		}
+		if id > totalID {
+			totalID = id
+		}
+	}
+	return totalID, nil
+}
+
+// maxBindParams 是 PostgreSQL 协议的单语句绑定参数上限。
+const maxBindParams = 65535
+
+// insertRows 渲染并执行一批行的 INSERT（InsertAll 的单块执行体）。
+func (q *Query) insertRows(g Grammar, cols []string, rows []map[string]any) (int64, error) {
 	var sb strings.Builder
 	args := make([]any, 0, len(rows)*len(cols))
 
@@ -390,7 +481,7 @@ func (q *Query) Update(data map[string]any) (int64, error) {
 	}
 
 	if len(q.wheres) > 0 {
-		s, a := q.renderWheres(q.wheres, len(args))
+		s, a, _ := q.renderWheres(q.wheres, len(args))
 		sb.WriteString(" WHERE ")
 		sb.WriteString(s)
 		args = append(args, a...)
@@ -419,7 +510,7 @@ func (q *Query) Delete() (int64, error) {
 
 	var args []any
 	if len(q.wheres) > 0 {
-		s, a := q.renderWheres(q.wheres, 0)
+		s, a, _ := q.renderWheres(q.wheres, 0)
 		sb.WriteString(" WHERE ")
 		sb.WriteString(s)
 		args = a

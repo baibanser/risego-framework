@@ -332,7 +332,7 @@ func (a *App) deniedByFirstSegment(p string) bool {
 //  3. 未命中时再按「去掉模块前缀」的 /控制器/操作 查找——
 //     这是因为本框架的 route:gen 生成的是 /user/read 这种无模块路径，
 //     而用户手写 URL 时习惯带模块（/index/user/read）。两种都能работать。
-func (a *App) moduleHandler(p string) (Handler, map[string]string, bool) {
+func (a *App) moduleHandler(p, method string) (Handler, map[string]string, bool) {
 	pol := a.currentURLPolicy()
 	if !pol.multiModule {
 		return nil, nil, false
@@ -365,7 +365,12 @@ func (a *App) moduleHandler(p string) (Handler, map[string]string, bool) {
 	}
 
 	for _, key := range candidates {
-		hv, _, found := a.tree.Match(http.MethodGet, key)
+		// 先用真实方法匹配（405 语义与主路径一致），GET 作为 TP 兼容兜底
+		// —— TP 的多模块调度本来就不区分读写方法。
+		hv, _, found := a.tree.Match(method, key)
+		if !found && method != http.MethodGet && method != http.MethodHead {
+			hv, _, found = a.tree.Match(http.MethodGet, key)
+		}
 		if !found {
 			continue
 		}

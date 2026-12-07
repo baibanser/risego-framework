@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -53,6 +55,7 @@ type Context struct {
 	query   url.Values
 	body    map[string]any
 	fileErr error
+	merged  map[string]any // All() 的合并缓存（SetRouteVars 时失效）
 }
 
 // NewContext 构造一个请求上下文。
@@ -72,6 +75,7 @@ func (c *Context) reset(w http.ResponseWriter, r *http.Request) {
 	c.query = nil
 	c.body = nil
 	c.fileErr = nil
+	c.merged = nil
 }
 
 func (c *Context) initParams() {
@@ -82,9 +86,19 @@ func (c *Context) initParams() {
 		ct, _, _ := mime.ParseMediaType(c.Header.Get("Content-Type"))
 		switch {
 		case ct == "application/json":
-			raw, err := io.ReadAll(io.LimitReader(c.Body, 8<<20))
+			limit := int64(8 << 20)
+			if c.app != nil {
+				limit = int64(c.app.Config().Int("app.max_body_bytes", 8<<20))
+			}
+			// 多读 1 字节探测截断：LimitReader 静默截断会让
+			// Unmarshal 偶然成功而内容悄悄丢失。
+			raw, err := io.ReadAll(io.LimitReader(c.Body, limit+1))
 			if err != nil {
 				c.fileErr = err
+				return
+			}
+			if int64(len(raw)) > limit {
+				c.fileErr = fmt.Errorf("请求体超过大小上限 %d 字节（app.max_body_bytes）", limit)
 				return
 			}
 			if len(raw) == 0 {
@@ -295,6 +309,7 @@ func (c *Context) Bind(dest any) error {
 // SetRouteVars 由路由层调用，注入路径变量。
 func (c *Context) SetRouteVars(vars map[string]string) {
 	c.routeVars = vars
+	c.merged = nil // 路由变量变化时失效合并缓存
 }
 
 // Param 取路由变量（对应 ThinkPHP 的 $request->route()）。
@@ -343,8 +358,14 @@ func (c *Context) Post(key string, def ...any) any {
 // All 返回合并后的全部参数，优先级与 ThinkPHP 一致：
 //
 //	路径变量 < URL 查询 < 请求体 < 路由变量
+//
+// 结果按请求缓存（一次合并，全请求复用）。调用方不得修改返回的 map——
+// 需要改写请求数据时用 SetValue 或自己的局部副本。
 func (c *Context) All() map[string]any {
 	c.initParams()
+	if c.merged != nil {
+		return c.merged
+	}
 	out := make(map[string]any, len(c.query)+len(c.body)+len(c.routeVars))
 	for k, vs := range c.query {
 		if len(vs) > 0 {
@@ -357,6 +378,7 @@ func (c *Context) All() map[string]any {
 	for k, v := range c.routeVars {
 		out[k] = v
 	}
+	c.merged = out
 	return out
 }
 
@@ -396,14 +418,16 @@ func (c *Context) InputInt(key string, def ...int) int {
 		case int64:
 			return int(n)
 		case string:
-			var out int
-			for _, r := range n {
-				if r < '0' || r > '9' {
-					break
-				}
-				out = out*10 + int(r-'0')
+			// strconv 严格解析："12a" 不再截断成 12、溢出与负数
+			// 都落回默认值——半解析出的数字比报错更隐蔽。
+			parsed, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+			if err != nil {
+				break
 			}
-			return out
+			if parsed < math.MinInt32 || parsed > math.MaxInt32 {
+				break
+			}
+			return int(parsed)
 		}
 	}
 	if len(def) > 0 {
@@ -447,18 +471,58 @@ func (c *Context) IsAjax() bool {
 func (c *Context) GetHeader(key string) string { return c.Header.Get(key) }
 
 // IP 取客户端 IP。
+//
+// 默认只信 RemoteAddr——任何客户端都能伪造 X-Forwarded-For，
+// 盲信它会污染限流、审计与封禁。配置 app.trusted_proxies（CIDR 列表）
+// 后，仅当直连地址可信时才解析 XFF，并按「从右往左跳过可信跳、
+// 取第一个不可信地址」的标准算法取客户端 IP。nginx 反代部署需要
+// 把代理网段写进配置（docs/configuration.md 有示例）。
 func (c *Context) IP() string {
-	if xff := c.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i > 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
+	direct := c.directIP()
+	if c.app == nil || len(c.app.trustedCIDRs) == 0 || !c.app.ipTrusted(direct) {
+		return direct
 	}
+
+	xff := c.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return direct
+	}
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		h := strings.TrimSpace(parts[i])
+		if h == "" {
+			continue
+		}
+		// XFF 条目可能是 host:port 形态
+		if host, _, err := net.SplitHostPort(h); err == nil {
+			h = host
+		}
+		if !c.app.ipTrusted(h) {
+			return h
+		}
+	}
+	return direct
+}
+
+func (c *Context) directIP() string {
 	host, _, err := net.SplitHostPort(c.RemoteAddr)
 	if err != nil {
 		return c.RemoteAddr
 	}
 	return host
+}
+
+func (a *App) ipTrusted(ip string) bool {
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	if parsed == nil {
+		return false
+	}
+	for _, n := range a.trustedCIDRs {
+		if n.Contains(parsed) {
+			return true
+		}
+	}
+	return false
 }
 
 // JSON 直接返回 JSON 响应，用于需要指定状态码的场景。

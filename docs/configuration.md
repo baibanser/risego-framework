@@ -38,6 +38,8 @@
 | `app.default_controller` | string | `Index` | 默认控制器 |
 | `app.default_action` | string | `index` | 默认操作 |
 | `app.deny_module_list` | []string | `["common"]` | 禁止 URL 直达的模块 |
+| `app.trusted_proxies` | []string | 空 | 可信代理网段（IP/CIDR 列表）。配置后 `c.IP()` 仅在直连地址可信时解析 X-Forwarded-For（取右起第一个不可信跳）；未配置只信 RemoteAddr。nginx 反代部署需把代理网段写进来 |
+| `app.max_body_bytes` | int | `8388608`（8MB） | JSON 请求体大小上限，超限在参数解析时报错（不再静默截断） |
 | `app.empty_controller` | — | — | **预留未消费**（url.go 声明，未接线） |
 | `app.url_route_must` | — | — | **预留未消费** |
 | `app.url_common_param` | — | — | **预留未消费** |
@@ -59,6 +61,7 @@
 | `database.database` | string | 空 | 库名 |
 | `database.username` | string | `postgres` | |
 | `database.password` | string | 空 | |
+| `database.sslmode` | string | `disable` | TLS 模式（pgx.DSN 变参透传）。默认 disable 保持既有行为；**生产跨网段连接强烈建议 `require` 或 `verify-full`** |
 | `database.schema` | string | 空 | search_path，留空用服务端默认（public） |
 | `database.pool.max` | int | `20` | 最大连接数 |
 | `database.pool.min` | int | `2` | 最小保持连接 |

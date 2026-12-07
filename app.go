@@ -47,6 +47,14 @@ type App struct {
 	names  map[string]int
 	alias  map[string]string // 路由别名：alias → target
 
+	// aliasBySegs 是注册期预编译的参数化别名（P2 红线：魔术只在启动期）。
+	// 请求期按段数取桶、逐段比对，不再对每条别名重新 strings.Split。
+	aliasBySegs map[int][]compiledAlias
+
+	// trustedCIDRs 是 Boot 时解析的可信代理网段（app.trusted_proxies）。
+	// 只有直连地址落在可信网段内才解析 X-Forwarded-For。
+	trustedCIDRs []*net.IPNet
+
 	cfg   *config.Config
 	box   *container.Container
 	log   *log.Logger
@@ -99,10 +107,11 @@ func RegisterTraceFactory(f func(*config.Config) Middleware) { traceFactory = f 
 // New 创建一个应用实例。
 func New() *App {
 	a := &App{
-		tree:  radix.New(),
-		box:   container.New(),
-		names: map[string]int{},
-		alias: map[string]string{},
+		tree:        radix.New(),
+		box:         container.New(),
+		names:       map[string]int{},
+		alias:       map[string]string{},
+		aliasBySegs: map[int][]compiledAlias{},
 	}
 	a.pool.New = func() any { return &Context{} }
 	a.errs = &defaultErrors{app: a}
@@ -253,7 +262,7 @@ func (a *App) Events() *event.Bus {
 // 零监听器时完全跳过 Fire，不给常见路径增加成本。
 func (a *App) hasEvents() bool {
 	ev := a.events
-	return ev != nil && len(ev.Names()) > 0
+	return ev != nil && ev.Len() > 0
 }
 
 // DB 返回数据库连接（首次调用时按配置建立连接池）。
@@ -276,6 +285,9 @@ func (a *App) DB() (*pgx.Conn, error) {
 				cfg.String("database.database", ""),
 				cfg.String("database.username", "postgres"),
 				cfg.String("database.password", ""),
+				// 默认 disable 保持既有行为；生产跨网段连接强烈建议
+				// require / verify-full（docs/configuration.md 有说明）。
+				cfg.String("database.sslmode", "disable"),
 			)
 		}
 
@@ -364,10 +376,15 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.serve(c, w, r, dh)
 			return
 		}
-		// 域名组内未命中：405 与 404 都按该组判定，不落回默认组
+		// 域名组内未命中：405 与 404 都按该组判定，不落回默认组。
+		// 走 serve 让中间件链生效（trace 面板可见、gzip 正常），
+		// 并经 c.Writer 写出——直写 w 会绕过中间件替换的 Writer。
 		if allowed := a.allowedInDomain(dg, reqPath); len(allowed) > 0 {
 			resp := a.methodNotAllowed(r, allowed)
-			_ = resp.WriteTo(w)
+			a.serve(c, w, r, func(cc *Context) (any, error) {
+				_ = resp.WriteTo(cc.Writer)
+				return nil, nil
+			})
 			return
 		}
 		c.SetRouteVars(applyDomainVars(nil, pan))
@@ -385,15 +402,19 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h, _ := hv.(Handler)
 
 	if !matched || h == nil {
-		// 路径存在但方法不对 → 405；路径不存在 → 404
+		// 路径存在但方法不对 → 405；路径不存在 → 404。
+		// 同样经 serve + c.Writer 走中间件链（与 serve() 注释的意图一致）。
 		if allowed := a.tree.Allowed(reqPath); len(allowed) > 0 {
 			resp := a.methodNotAllowed(r, allowed)
-			_ = resp.WriteTo(w)
+			a.serve(c, w, r, func(cc *Context) (any, error) {
+				_ = resp.WriteTo(cc.Writer)
+				return nil, nil
+			})
 			return
 		}
 		// 显式路由没命中时，退回 ThinkPHP 的多模块解析：
 		// /index/user/read/id/1 → 注册键 /index/user/read + 参数 {id: "1"}
-		if mh, mvs, ok := a.moduleHandler(reqPath); ok {
+		if mh, mvs, ok := a.moduleHandler(reqPath, r.Method); ok {
 			h, vars = mh, mvs
 		} else {
 			h = a.miss
@@ -604,6 +625,23 @@ func (a *App) Boot(opts ...Option) error {
 	})
 	log.SetDefault(lg)
 	a.log = lg
+
+	// 4.5 可信代理：Context.IP() 只在直连地址可信时解析 XFF。
+	// 未配置时只信 RemoteAddr——任何客户端都能伪造 XFF 头，
+	// 盲信它会污染限流、审计与封禁。
+	if raw, ok := cfg.Get("app.trusted_proxies"); ok {
+		for _, item := range toStringSlice(raw) {
+			cidr := item
+			if !strings.Contains(cidr, "/") {
+				cidr += "/32"
+			}
+			_, ipnet, err := net.ParseCIDR(cidr)
+			if err != nil {
+				return fmt.Errorf("rise: app.trusted_proxies 项 %q 不是合法的 IP/CIDR: %w", item, err)
+			}
+			a.trustedCIDRs = append(a.trustedCIDRs, ipnet)
+		}
+	}
 
 	// 5. 容器
 	a.box.Set("app", a)
@@ -888,6 +926,37 @@ func (a *App) Alias(alias, target string) {
 		cur = next
 	}
 	a.alias[alias] = target
+
+	// 注册期预编译：含参数段的别名进桶（按段数索引），
+	// 请求期零切分。纯静态别名由 a.alias 精确匹配覆盖，不进桶。
+	if strings.Contains(alias, ":") {
+		ca := compileAlias(alias, target)
+		n := len(ca.aSegs)
+		a.aliasBySegs[n] = append(a.aliasBySegs[n], ca)
+	}
+}
+
+// compiledAlias 是一条参数化别名的预编译产物。
+type compiledAlias struct {
+	tSegs   []string // target 的段
+	tParams []int    // target 中参数段的下标（按出现顺序）
+	aSegs   []string // alias 的段
+	aParams []int    // alias 中参数段的下标
+}
+
+func compileAlias(alias, target string) compiledAlias {
+	ca := compiledAlias{aSegs: splitAliasSegs(alias), tSegs: splitAliasSegs(target)}
+	for i, s := range ca.aSegs {
+		if strings.HasPrefix(s, ":") {
+			ca.aParams = append(ca.aParams, i)
+		}
+	}
+	for i, s := range ca.tSegs {
+		if strings.HasPrefix(s, ":") {
+			ca.tParams = append(ca.tParams, i)
+		}
+	}
+	return ca
 }
 
 // normalizeAliasPath 规范化别名路径：以 / 开头、不以 / 结尾。
@@ -919,6 +988,10 @@ func (a *App) resolveAlias(path string) string {
 // 匹配规则：段数相同；静态段全等；alias 的参数段（:name）匹配任意
 // 非空段并捕获。target 的参数段优先用捕获值替换，没有对应捕获时
 // 保留参数记号（交给路由层的参数匹配）。
+//
+// 实现走注册期预编译的桶（aliasBySegs）：请求期只按段数取桶、
+// 逐段比对，不再对每条别名做字符串切分（P2 红线）。
+// 同桶内按注册顺序匹配——比旧实现的 map 随机遍历多了一层确定性。
 func (a *App) matchAlias(path string) (string, bool) {
 	// 精确匹配快速路径（也是无参数别名的常规路径）
 	if target, ok := a.alias[path]; ok {
@@ -926,16 +999,14 @@ func (a *App) matchAlias(path string) (string, bool) {
 	}
 
 	segs := splitAliasSegs(path)
-	for alias, target := range a.alias {
-		aSegs := splitAliasSegs(alias)
-		if len(aSegs) != len(segs) {
-			continue
-		}
-		var params []string // 第 i 个参数段捕获的值（按 alias 中出现顺序）
+	for _, ca := range a.aliasBySegs[len(segs)] {
+		var params []string
 		matched := true
-		for i, s := range aSegs {
+		for _, pi := range ca.aParams {
+			params = append(params, segs[pi])
+		}
+		for i, s := range ca.aSegs {
 			if strings.HasPrefix(s, ":") {
-				params = append(params, segs[i])
 				continue
 			}
 			if s != segs[i] {
@@ -947,16 +1018,14 @@ func (a *App) matchAlias(path string) (string, bool) {
 			continue
 		}
 
-		tSegs := splitAliasSegs(target)
-		out := make([]string, len(tSegs))
+		out := make([]string, len(ca.tSegs))
+		copy(out, ca.tSegs)
 		pi := 0
-		for i, s := range tSegs {
-			if strings.HasPrefix(s, ":") && pi < len(params) {
-				out[i] = params[pi]
+		for _, ti := range ca.tParams {
+			if pi < len(params) {
+				out[ti] = params[pi]
 				pi++
-				continue
 			}
-			out[i] = s
 		}
 		return "/" + strings.Join(out, "/"), true
 	}

@@ -142,7 +142,7 @@ func (r *HasMany[T]) preload(parents []any) error {
 		return nil
 	}
 
-	children, err := Of[T](r.conn).WhereIn(r.fk, keys).Select()
+	children, err := preloadIn[T](r.conn, r.fk, keys)
 	if err != nil {
 		return err
 	}
@@ -165,7 +165,7 @@ func (r *HasMany[T]) preload(parents []any) error {
 
 // count 返回每个父对象的关联条数。
 func (r *HasMany[T]) count(parents []any) (map[string]int64, error) {
-	return countByForeign(r.conn, r.childTable, r.fk, parents, r.parentKey)
+	return countByForeign(r.conn, r.childTable, r.fk, parents, r.parentKey, childSoftField[T]())
 }
 
 // HasOne 声明一对一关联。
@@ -218,7 +218,7 @@ func (r *HasOne[T]) preload(parents []any) error {
 		return nil
 	}
 
-	children, err := Of[T](r.conn).WhereIn(r.fk, keys).Select()
+	children, err := preloadIn[T](r.conn, r.fk, keys)
 	if err != nil {
 		return err
 	}
@@ -239,7 +239,7 @@ func (r *HasOne[T]) preload(parents []any) error {
 
 // count 对一对一关联返回 0 或 1。
 func (r *HasOne[T]) count(parents []any) (map[string]int64, error) {
-	counts, err := countByForeign(r.conn, r.childTable, r.fk, parents, r.parentKey)
+	counts, err := countByForeign(r.conn, r.childTable, r.fk, parents, r.parentKey, childSoftField[T]())
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +305,7 @@ func (r *BelongsTo[T]) preload(parents []any) error {
 		return nil
 	}
 
-	related, err := Of[T](r.conn).WhereIn(r.lk, keys).Select()
+	related, err := preloadIn[T](r.conn, r.lk, keys)
 	if err != nil {
 		return err
 	}
@@ -322,11 +322,38 @@ func (r *BelongsTo[T]) preload(parents []any) error {
 }
 
 // count 从属关联对每个父对象最多 1 条。
+//
+// 必须回库验证关联行真实存在：悬空外键（指向已删除的记录）返回 0 而不是 1。
+// 走 Of[T] 构造查询，与 preload 同一条软删除作用域——
+// 「预载数据」与「条数统计」口径一致。
 func (r *BelongsTo[T]) count(parents []any) (map[string]int64, error) {
 	out := make(map[string]int64, len(parents))
+	var keys []any
 	for _, p := range parents {
-		if r.localValue(p) != nil {
-			out[fmt.Sprint(r.localValue(p))] = 1
+		if v := r.localValue(p); v != nil {
+			keys = append(keys, v)
+		}
+	}
+	if len(keys) == 0 {
+		return out, nil
+	}
+
+	exist := map[string]bool{}
+	for start := 0; start < len(keys); start += inChunkSize {
+		end := min(start+inChunkSize, len(keys))
+		children, err := Of[T](r.conn).WhereIn(r.lk, keys[start:end]).Select()
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range children {
+			exist[fmt.Sprint(fieldOf(c, r.lk))] = true
+		}
+	}
+	for _, p := range parents {
+		if v := r.localValue(p); v != nil {
+			if exist[fmt.Sprint(v)] {
+				out[fmt.Sprint(v)] = 1
+			}
 		}
 	}
 	return out, nil
@@ -338,6 +365,39 @@ func (r *BelongsTo[T]) count(parents []any) (map[string]int64, error) {
 func childTableOf[T any]() string {
 	var zero T
 	return metaOf(reflect.TypeOf(zero)).Table
+}
+
+// childSoftField 返回子模型的软删除字段（没有则空串）。
+// 供计数查询对齐 preload 的软删除口径。
+func childSoftField[T any]() string {
+	var zero T
+	mt := metaOf(reflect.TypeOf(zero))
+	if mt.hasSoftDelete() {
+		return mt.SoftDelete
+	}
+	return ""
+}
+
+// inChunkSize 是预载 IN 键集的单批上限：PG 单语句绑定参数 65535，
+// 父对象极多时一次 IN 全量会触顶（bind message has N parameters）。
+const inChunkSize = 65535
+
+// preloadIn 分块执行 IN 预载并合并结果。
+// 键集不超过单批上限时与直接 WhereIn 等价。
+func preloadIn[T any](conn db.Conn, field string, keys []any) ([]*T, error) {
+	if len(keys) <= inChunkSize {
+		return Of[T](conn).WhereIn(field, keys).Select()
+	}
+	var out []*T
+	for start := 0; start < len(keys); start += inChunkSize {
+		end := min(start+inChunkSize, len(keys))
+		rows, err := Of[T](conn).WhereIn(field, keys[start:end]).Select()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
 }
 
 func newCore(owner any, name string, kind RelationKind, foreignKey, localKey string) relationCore {
@@ -437,26 +497,33 @@ func (r *BelongsTo[T]) countInto(parents []any, name string) error {
 }
 
 // countByForeign 按外键分组统计：一次 SQL 拿到所有父对象的条数。
-func countByForeign(conn db.Conn, table, fk string, parents []any, parentKey string) (map[string]int64, error) {
+func countByForeign(conn db.Conn, table, fk string, parents []any, parentKey, softField string) (map[string]int64, error) {
 	keys, err := parentKeys(parents, parentKey)
 	if err != nil || len(keys) == 0 {
 		return map[string]int64{}, err
 	}
 
-	rows, err := db.Table(conn, table).
-		Field(fk).
-		Field(`COUNT(*) AS "__cnt"`).
-		WhereIn(fk, keys).
-		Group(fk).
-		Select()
-	if err != nil {
-		return nil, err
-	}
-
-	out := make(map[string]int64, len(rows))
-	for _, row := range rows {
-		if n, ok := toInt64OK(row["__cnt"]); ok {
-			out[fmt.Sprint(row[fk])] = n
+	// 软删除感知：与 preload（经 Of 自动加 WhereNull）同一口径，
+	// 否则「列表页显示 5 条、详情页只有 3 条」。
+	// 键集按绑定参数上限分块，跨块计数求和。
+	out := make(map[string]int64, len(keys))
+	for start := 0; start < len(keys); start += inChunkSize {
+		end := min(start+inChunkSize, len(keys))
+		q := db.Table(conn, table).
+			Field(fk).
+			Field(`COUNT(*) AS "__cnt"`).
+			WhereIn(fk, keys[start:end])
+		if softField != "" {
+			q = q.WhereNull(softField)
+		}
+		rows, err := q.Group(fk).Select()
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if n, ok := toInt64OK(row["__cnt"]); ok {
+				out[fmt.Sprint(row[fk])] += n
+			}
 		}
 	}
 	return out, nil

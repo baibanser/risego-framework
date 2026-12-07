@@ -233,6 +233,11 @@ func toSlice(v any) []any {
 //	})
 type Cond struct {
 	exprs []Expr
+
+	// err 记录分组内第一条解析错误。分组闭包没有返回值，
+	// 错误由 WhereGroup 收尾时合并进 Query.buildErr，执行时统一抛出——
+	// 条件绝不静默丢失（拼错操作符 = 租户隔离失效那一类事故）。
+	err error
 }
 
 // Where 追加 AND 条件。
@@ -289,6 +294,9 @@ func (c *Cond) WhereColumn(a, op, b string) *Cond {
 func (c *Cond) add(logic string, field any, args ...any) {
 	e, err := parseWhere(logic, field, args...)
 	if err != nil {
+		if c.err == nil {
+			c.err = err
+		}
 		return
 	}
 	c.exprs = append(c.exprs, e)

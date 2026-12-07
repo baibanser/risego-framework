@@ -59,13 +59,18 @@ func (r *BelongsToMany[T]) Get() ([]*T, error) {
 
 // load 用三次查询完成：中间表 → 对端表 → 分桶。
 func (r *BelongsToMany[T]) load(parentKeys []any) (map[string][]*T, error) {
-	// 1. 中间表：取 (父, 子) 对
-	rows, err := db.Table(r.conn, r.pivotTable).
-		Field(r.pivotLocal, r.pivotForeign).
-		WhereIn(r.pivotLocal, parentKeys).
-		Select()
-	if err != nil {
-		return nil, err
+	// 1. 中间表：取 (父, 子) 对。键集分块，防 PG 绑定参数触顶。
+	var rows []map[string]any
+	for start := 0; start < len(parentKeys); start += inChunkSize {
+		end := min(start+inChunkSize, len(parentKeys))
+		part, err := db.Table(r.conn, r.pivotTable).
+			Field(r.pivotLocal, r.pivotForeign).
+			WhereIn(r.pivotLocal, parentKeys[start:end]).
+			Select()
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, part...)
 	}
 
 	childIDs := make([]any, 0, len(rows))
@@ -89,7 +94,7 @@ func (r *BelongsToMany[T]) load(parentKeys []any) (map[string][]*T, error) {
 	}
 
 	// 2. 对端表
-	children, err := Of[T](r.conn).WhereIn("id", childIDs).Select()
+	children, err := preloadIn[T](r.conn, "id", childIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -152,20 +157,22 @@ func (r *BelongsToMany[T]) count(parents []any) (map[string]int64, error) {
 		return nil, err
 	}
 
-	rows, err := db.Table(r.conn, r.pivotTable).
-		Field(r.pivotLocal).
-		Field(`COUNT(*) AS "__cnt"`).
-		WhereIn(r.pivotLocal, keys).
-		Group(r.pivotLocal).
-		Select()
-	if err != nil {
-		return nil, err
-	}
-
-	out := make(map[string]int64, len(rows))
-	for _, row := range rows {
-		if n, ok := toInt64OK(row["__cnt"]); ok {
-			out[fmt.Sprint(row[r.pivotLocal])] = n
+	out := make(map[string]int64, len(keys))
+	for start := 0; start < len(keys); start += inChunkSize {
+		end := min(start+inChunkSize, len(keys))
+		rows, err := db.Table(r.conn, r.pivotTable).
+			Field(r.pivotLocal).
+			Field(`COUNT(*) AS "__cnt"`).
+			WhereIn(r.pivotLocal, keys[start:end]).
+			Group(r.pivotLocal).
+			Select()
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if n, ok := toInt64OK(row["__cnt"]); ok {
+				out[fmt.Sprint(row[r.pivotLocal])] += n
+			}
 		}
 	}
 	return out, nil

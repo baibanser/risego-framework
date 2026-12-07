@@ -70,9 +70,9 @@ func TestWhereParsing(t *testing.T) {
 			args: []any{1, 2},
 		},
 		{
-			name: "WhereXor 顶层连接",
+			name: "WhereXor 顶层连接（PG 无 XOR 关键字，展开为布尔等价式）",
 			call: func(q *db.Query) *db.Query { return q.Where("a", 1).WhereXor("b", 2) },
-			sql:  `SELECT * FROM "user" WHERE "a" = $1 XOR "b" = $2`,
+			sql:  `SELECT * FROM "user" WHERE (( "a" = $1 ) AND NOT ( "b" = $2 )) OR (( NOT ( "a" = $1 )) AND ( "b" = $2 ))`,
 			args: []any{1, 2},
 		},
 		{

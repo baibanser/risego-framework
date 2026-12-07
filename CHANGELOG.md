@@ -20,6 +20,38 @@
   一个键管一个语义。指南（01/04 章）补 Trace 面板与签名 Cookie 用法，
   并修正 4.7 节过时的「CSRF 未内置」表述。
 
+### 修复
+
+依据 `docs/risego-review-v1.0.md` 审查报告（全部 5 个 Blocker 与 13 项建议核实为真）：
+
+- **🔴 B1 占位符冲突**：EXISTS 子查询、UNION 各臂此前各自从 `$1` 重新计数，
+  外层带参数时占位符冲突、参数错绑（真实 PG 报 `expected 1 arguments, got 2`）。
+  重构为 `buildSelectAt(start)` 全树续接计数；`WhereRaw` 的 `$N` 亦按外层
+  位置重编号。真实 PG 执行测试兜底。
+- **🔴 B2 XOR 非法 SQL**：PG 没有语句级 XOR 关键字（`syntax error at or near "XOR"`），
+  渲染层按左结合展开为布尔等价式 `(a AND NOT b) OR (NOT a AND b)`，
+  NULL 语义与 MySQL 一致。
+- **🔴 B3/P10 条件静默丢失**：`WhereGroup` 内解析错误、`WhereExists` 回调返回 nil、
+  `WhereTime` 规则拼错此前全部静默丢弃——统一走 `buildErr` 执行时抛出
+  （丢一条条件可能等于丢掉整个租户隔离）。
+- **🔴 B4 WithTrashed 丢条件**：此前整棵重建查询，链上业务条件（租户过滤等）
+  全部丢失，构成越权读。改为按软删除标记精确移除/反转该条条件。
+- **🔴 B5 WithCount 双口径**：BelongsTo 悬空外键不再硬编码返回 1（回库验证存在性）；
+  计数查询增加软删除感知，与 preload 口径一致；关联 IN 键集按绑定参数上限分块。
+- **P6 session.Memory 数据竞争**（-race 实测复现）：Read/Write 改为副本语义，
+  存储 map 不越过锁边界；过期条目 Read 命中即清 + 低频 janitor。
+- **P5 cache.Memory**：Increment 保留原条目 TTL（带 TTL 的计数器自增不再变永生键）；
+  新增惰性 janitor 清扫过期条目。
+- **P1-P3 热路径（P2 红线）**：参数化别名注册期预编译（请求期零切分，同桶按注册
+  顺序匹配）；`Bus.Len()` 替代 `Names()`（不再每请求分配+排序）；
+  `Context.All()` 按请求缓存合并结果（SetRouteVars 时失效）。
+- **P4/P7-P13 健壮性**：多模块回退按真实方法匹配（GET 兜底保持 TP 语义）；
+  新增 `ChunkByID` keyset 翻页；`InsertAll` 按 65535 绑定参数上限自动分块；
+  `Order("id desc, name asc")` 多列字符串正确拆段；`app.trusted_proxies`
+  可信代理（默认只信 RemoteAddr）；`database.sslmode` 可配；JSON body 超限显式报错
+  （`app.max_body_bytes`）；405/OPTIONS 经中间件链写出；时间列解析失败走错误通道
+  （不再静默置零）；`InputInt` 严格解析；`Value(field)` 以指名字段为准。
+
 ## [Unreleased]
 
 ### 新增

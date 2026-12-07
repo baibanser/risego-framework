@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -227,36 +228,82 @@ type memEntry struct {
 
 // Memory 是进程内会话存储。重启即失效，适合开发与单机。
 type Memory struct {
-	mu   sync.RWMutex
-	data map[string]memEntry
+	mu        sync.RWMutex
+	data      map[string]memEntry
+	stop      chan struct{}
+	startOnce sync.Once
 }
 
 // NewMemory 创建内存会话存储。
 func NewMemory() *Memory {
-	return &Memory{data: map[string]memEntry{}}
+	return &Memory{data: map[string]memEntry{}, stop: make(chan struct{})}
+}
+
+// startJanitor 低频清扫过期会话（每分钟一次），惰性启动：
+// 首次 Write 才拉起，Close 停止。过期条目此前只在同 ID 再写入时被覆盖，
+// 长驻进程里「访客会话」会无限堆积。
+func (m *Memory) startJanitor() {
+	m.startOnce.Do(func() {
+		go func() {
+			t := time.NewTicker(time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-m.stop:
+					return
+				case <-t.C:
+					now := time.Now()
+					m.mu.Lock()
+					for id, e := range m.data {
+						if !e.expire.IsZero() && now.After(e.expire) {
+							delete(m.data, id)
+						}
+					}
+					m.mu.Unlock()
+				}
+			}
+		}()
+	})
 }
 
 // Read 读取会话数据。
+//
+// 返回的是副本：存储的 map 绝不越过锁边界。同一会话 ID 的并发请求
+// （前端并发 AJAX 的常态）各自改自己的副本、Commit 时整体写回
+// （last-write-wins，与 file/redis 驱动语义一致）——直接返回引用
+// 会是 -race 必抓的数据竞争。命中过期条目时顺带清除。
 func (m *Memory) Read(_ context.Context, id string) (map[string]any, error) {
 	m.mu.RLock()
 	e, ok := m.data[id]
+	expired := ok && !e.expire.IsZero() && time.Now().After(e.expire)
 	m.mu.RUnlock()
 
-	if !ok || (!e.expire.IsZero() && time.Now().After(e.expire)) {
+	if !ok {
 		return nil, nil
 	}
-	return e.data, nil
+	if expired {
+		m.mu.Lock()
+		// 升级写锁后复查，避免误删刚被并发续期的条目
+		if cur, still := m.data[id]; still && !cur.expire.IsZero() && time.Now().After(cur.expire) {
+			delete(m.data, id)
+		}
+		m.mu.Unlock()
+		return nil, nil
+	}
+	return maps.Clone(e.data), nil
 }
 
-// Write 写入会话数据。
+// Write 写入会话数据。存副本——写入后调用方继续持有原 map 也不会
+// 与存储层产生共享。
 func (m *Memory) Write(_ context.Context, id string, data map[string]any, ttl time.Duration) error {
+	m.startJanitor()
 	var exp time.Time
 	if ttl > 0 {
 		exp = time.Now().Add(ttl)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.data[id] = memEntry{data: data, expire: exp}
+	m.data[id] = memEntry{data: maps.Clone(data), expire: exp}
 	return nil
 }
 
@@ -268,5 +315,12 @@ func (m *Memory) Destroy(_ context.Context, id string) error {
 	return nil
 }
 
-// Close 释放资源。
-func (m *Memory) Close() error { return nil }
+// Close 停止后台清扫。
+func (m *Memory) Close() error {
+	select {
+	case <-m.stop:
+	default:
+		close(m.stop)
+	}
+	return nil
+}

@@ -43,24 +43,27 @@ func Of[T any](conn db.Conn) *Model[T] {
 	mt := metaOf(reflect.TypeOf(zero))
 
 	q := db.Table(conn, mt.Table)
-	// 软删除模型默认只看未删除记录
+	// 软删除模型默认只看未删除记录。用 SoftDeleteScope 打标记：
+	// WithTrashed/OnlyTrashed 才能只动这一条条件，不丢链上其他条件。
 	if mt.hasSoftDelete() {
-		q = q.WhereNull(mt.SoftDelete)
+		q = q.SoftDeleteScope(mt.SoftDelete)
 	}
 	return &Model[T]{conn: conn, q: q, meta: mt}
 }
 
 // WithTrashed 包含已被软删除的记录（对应 ThinkPHP 的 withTrashed）。
+// 只移除软删除条件，链上已有的业务条件全部保留。
 func (m *Model[T]) WithTrashed() *Model[T] {
 	n := *m
-	n.q = db.Table(m.conn, m.meta.Table)
+	n.q = m.q.WithoutSoftDelete()
 	return &n
 }
 
 // OnlyTrashed 只查已被软删除的记录（对应 ThinkPHP 的 onlyTrashed）。
+// 只反转软删除条件（IS NULL → IS NOT NULL），链上已有的业务条件全部保留。
 func (m *Model[T]) OnlyTrashed() *Model[T] {
 	n := *m
-	n.q = db.Table(m.conn, m.meta.Table).WhereNotNull(m.meta.SoftDelete)
+	n.q = m.q.OnlySoftDelete()
 	return &n
 }
 
@@ -812,9 +815,15 @@ func setField(fv reflect.Value, val any) error {
 			case time.Time:
 				fv.Set(reflect.ValueOf(t))
 			case string:
-				if parsed, err := time.Parse(time.RFC3339, t); err == nil {
-					fv.Set(reflect.ValueOf(parsed))
+				parsed, err := time.Parse(time.RFC3339, t)
+				if err != nil {
+					// 静默置零会让「时间列悄悄变成零值」无从排查——
+					// 走 decode 的统一错误通道。
+					return fmt.Errorf("orm: 时间值 %q 不是 RFC3339 格式: %w", t, err)
 				}
+				fv.Set(reflect.ValueOf(parsed))
+			default:
+				return fmt.Errorf("orm: 时间列不支持的值类型 %T", val)
 			}
 			return nil
 		}

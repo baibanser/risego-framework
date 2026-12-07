@@ -23,13 +23,42 @@ type memItem struct {
 
 // Memory 是进程内缓存。多实例部署时不共享，适合开发和单机场景。
 type Memory struct {
-	mu   sync.RWMutex
-	data map[string]memItem
+	mu        sync.RWMutex
+	data      map[string]memItem
+	stop      chan struct{}
+	startOnce sync.Once
 }
 
 // NewMemory 创建内存缓存。
 func NewMemory() *Memory {
-	return &Memory{data: map[string]memItem{}}
+	return &Memory{data: map[string]memItem{}, stop: make(chan struct{})}
+}
+
+// startJanitor 低频清扫过期条目（每分钟一次），惰性启动，Close 停止。
+// 永不过期的键依旧常驻（无上界），但带 TTL 的键不会再靠「恰好被读到」
+// 才消失——长驻进程里没人再访问的缓存此前只能等进程重启。
+func (m *Memory) startJanitor() {
+	m.startOnce.Do(func() {
+		go func() {
+			t := time.NewTicker(time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-m.stop:
+					return
+				case <-t.C:
+					now := time.Now()
+					m.mu.Lock()
+					for k, it := range m.data {
+						if !it.expire.IsZero() && now.After(it.expire) {
+							delete(m.data, k)
+						}
+					}
+					m.mu.Unlock()
+				}
+			}
+		}()
+	})
 }
 
 // Get 读取缓存。
@@ -60,6 +89,7 @@ func (m *Memory) Get(_ context.Context, key string) (any, bool, error) {
 
 // Set 写入缓存。ttl <= 0 表示永不过期。
 func (m *Memory) Set(_ context.Context, key string, value any, ttl time.Duration) error {
+	m.startJanitor()
 	tag, data, err := encode(value)
 	if err != nil {
 		return err
@@ -97,11 +127,15 @@ func (m *Memory) Clear(_ context.Context) error {
 
 // Increment 自增。非整数值视为 0。
 func (m *Memory) Increment(ctx context.Context, key string, delta int64) (int64, error) {
+	m.startJanitor()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	var cur int64
-	if item, ok := m.data[key]; ok && !expired(item.expire) {
+	var prevExpire time.Time
+	item, ok := m.data[key]
+	if ok && !expired(item.expire) {
+		prevExpire = item.expire
 		if v, err := decode(item.tag, item.data); err == nil {
 			cur = toInt64(v)
 		}
@@ -113,12 +147,21 @@ func (m *Memory) Increment(ctx context.Context, key string, delta int64) (int64,
 	if err != nil {
 		return 0, err
 	}
-	m.data[key] = memItem{tag: tag, data: data}
+	// 保留原条目的 TTL：带过期时间的计数器自增一次就变成永生键，
+	// 是典型的「限流窗口永远不复位」事故源。不存在或已过期的键视为新计数器。
+	m.data[key] = memItem{tag: tag, data: data, expire: prevExpire}
 	return cur, nil
 }
 
-// Close 释放资源（内存驱动无需处理）。
-func (m *Memory) Close() error { return nil }
+// Close 停止后台清扫。
+func (m *Memory) Close() error {
+	select {
+	case <-m.stop:
+	default:
+		close(m.stop)
+	}
+	return nil
+}
 
 // ── 文件驱动 ────────────────────────────────────────────────────────
 

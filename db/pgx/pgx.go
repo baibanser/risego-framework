@@ -72,9 +72,18 @@ func (c *Conn) fireObserve(ctx context.Context, sql string, args []any, d time.D
 var _ db.Conn = (*Conn)(nil)
 
 // DSN 由分散的连接参数拼出连接串。
-func DSN(host string, port int, database, user, password string) string {
+//
+// sslmode 可选（变参，向后兼容）：缺省 disable 保持既有行为，
+// 生产环境跨网段连接强烈建议 require / verify-full：
+//
+//	pgx.DSN(h, p, db, u, pw, "require")
+func DSN(host string, port int, database, user, password string, sslmode ...string) string {
+	mode := "disable"
+	if len(sslmode) > 0 && sslmode[0] != "" {
+		mode = sslmode[0]
+	}
 	q := url.Values{}
-	q.Set("sslmode", "disable")
+	q.Set("sslmode", mode)
 	if port <= 0 {
 		port = 5432
 	}

@@ -210,6 +210,15 @@ func (b *Bus) Has(name string) bool {
 	return len(b.listenersFor(name)) > 0
 }
 
+// Len 返回已注册的事件种类数（零分配）。
+// 热路径的「有没有任何监听器」检查用它，不要走 Names()——
+// 那会分配切片并排序，注册过任意监听器后每个请求都要付一次。
+func (b *Bus) Len() int {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.table)
+}
+
 // Count 返回某事件的监听器数量。
 func (b *Bus) Count(name string) int {
 	return len(b.listenersFor(name))

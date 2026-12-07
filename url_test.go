@@ -384,3 +384,24 @@ func TestControllerRootAndHomeAliases(t *testing.T) {
 		}
 	}
 }
+
+// 审查报告 P4 回归：多模块回退此前硬编码 GET 匹配——POST 请求会执行
+// GET 注册的 handler，绕过方法校验。现在真实方法优先，GET 兜底保持
+// TP 的「多模块调度不区分读写方法」语义。
+func TestModuleRealMethodFirst(t *testing.T) {
+	app := risetest.New(t)
+
+	app.Get("/api/thing/read", func(c *rise.Context) (any, error) {
+		return "get", nil
+	})
+	app.Post("/api/thing/read", func(c *rise.Context) (any, error) {
+		return "post", nil
+	})
+
+	if body := app.Client().Get("/api/thing/read").Body.String(); body != "get" {
+		t.Fatalf("GET 应命中 GET handler: %q", body)
+	}
+	if body := app.Client().Post("/api/thing/read", nil).Body.String(); body != "post" {
+		t.Fatalf("POST 应命中 POST handler（此前会错误命中 GET）: %q", body)
+	}
+}
