@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Breaking Changes
 
 - **签名 Cookie 的 MAC 输入加入 Cookie 名**：此前签名的 payload 是 `value|ts`，

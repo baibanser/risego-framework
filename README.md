@@ -6,10 +6,13 @@
 
 > 用 Go 复刻 ThinkPHP 5.1 的心智模型，而不是翻译它的代码。
 
-**状态：v0.3.0（可迁移）。** 相对 v0.2.x 补齐了迁移缺口——流式游标
-（`Cursor`）、路由别名、Replace 插入（跨方言 `ON CONFLICT` 翻译）、
-自定义标签库（`thinktpl.TagLib`）、Trace 升格框架约定 + Cookie 签名接线、
-兼容性策略与依赖方向门禁、基准回归门禁。
+**状态：v0.4.0（可迁移）。** 相对 v0.3.x 补齐了——响应收尾钩子正式化
+（`c.OnResponseFlush`，替代 `WithResponseFlusher` 临时机制）、`Download`
+流式化（Range 断点续传/条件请求）、`Negotiate` 流式出口（控制器可直接
+`return io.Reader`）、会话 ID 轮换（`Session.Regenerate`）、HTTP Server
+超时默认防护、上传 MIME 嗅探、基准回归门禁、兼容性策略与依赖方向门禁。
+注意本版含 breaking 变更（签名 Cookie 格式、缓存引用语义等），升级前
+请读 CHANGELOG 的 Breaking Changes 节。
 
 覆盖率见 [`docs/coverage-matrix.md`](docs/coverage-matrix.md)：对照 ThinkPHP 5.1
 逐行标注实现状态，标 ❌ 的都有理由（要么有意降级，要么在 Go 里有更好的替代）。
