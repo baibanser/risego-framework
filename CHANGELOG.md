@@ -105,6 +105,15 @@
 
 ### 变更
 
+- **响应收尾钩子正式化为 `c.OnResponseFlush`（ADR-NEW-2，v0.4 开批）**：
+  中间件收尾钩子此前经 request context 透传（`WithResponseFlusher` 每次注册
+  都 `context.WithValue` 复制请求链），现改为直接挂 `*Context`——池化复用、
+  `reset` 自动清空、零额外分配。语义不变：FIFO 注册序（内层先注册先收尾，
+  回放缓冲给外层）、最终错误透传、请求 goroutine 同步执行。新增
+  `OnResponseFlushFunc` 函数便捷形态。**`WithResponseFlusher` 标记
+  Deprecated**（保留为转发壳，v1.0 移除）——存量代码零改动仍可运行，
+  迁移即把 `rise.WithResponseFlusher(c, f)` 改为 `c.OnResponseFlush(f)`。
+
 - **`rise.Download` 流式化，不再整块读进内存**：此前 `os.ReadFile` 把整个文件
   读进 `Body`——大文件（CSV 导出、视频）每个请求占满一份内存，且不支持
   `Range`。现改为惰性打开（构造期只 `os.Open`+`Stat`，文件不存在/是目录仍

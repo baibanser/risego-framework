@@ -593,45 +593,53 @@ func writeResponse(c *Context, resp *Response) error {
 // ResponseFlusher 是响应写出后的收尾钩子。
 //
 // 只定义接口、不依赖具体实现：框架不该认识 trace 这类可选功能。
-// 任何中间件都可以往 context 里塞一个实现来接管收尾。
+// 任何中间件都可以通过 Context.OnResponseFlush 注册实现来接管收尾。
 type ResponseFlusher interface {
 	FlushResponse(err error)
 }
 
-// responseFlusherKey 是 context 里收尾器的键。
-type responseFlusherKey struct{}
+// responseFlusherFunc 让函数也能作为收尾钩子（OnResponseFlushFunc 的载体）。
+type responseFlusherFunc func(error)
+
+func (f responseFlusherFunc) FlushResponse(err error) { f(err) }
+
+// OnResponseFlush 注册响应写出后的收尾钩子（v0.4 起的正式 API，
+// 取代 WithResponseFlusher 的 request context 透传临时机制）。
+//
+// 典型用途：Trace 面板、响应缓存回放——都要等响应体写出之后才能做
+// 最后一步（追加面板 / 内容入缓存）。
+//
+//   - FIFO：先注册先收尾。中间件链里内层先返回、先注册，因此内层
+//     先收尾——它把缓冲回放给外层 writer，外层（trace）最后收尾时
+//     才能拿到完整内容再追加面板；
+//   - err 是整个请求的最终错误（handler 错误或写出错误）；
+//   - 钩子在 Context 归还池子之前执行（serve 的 defer 先于 reset），
+//     钩子里可以继续读 c；
+//   - 钩子在请求 goroutine 上同步执行，不要在里面再起重活。
+func (c *Context) OnResponseFlush(f ResponseFlusher) {
+	c.flushers = append(c.flushers, f)
+}
+
+// OnResponseFlushFunc 是 OnResponseFlush 的函数便捷形态：
+//
+//	c.OnResponseFlushFunc(func(err error) { log.Info("done", "err", err) })
+func (c *Context) OnResponseFlushFunc(fn func(err error)) {
+	c.OnResponseFlush(responseFlusherFunc(fn))
+}
 
 // WithResponseFlusher 把收尾器挂到请求上。
 //
-// 多个中间件都需要收尾（trace 面板、请求缓存）时不能互相覆盖——
-// 这里把收尾器串成列表，先注册的先执行（FIFO）：内层中间件先返回、
-// 先注册，也必须先收尾——它回放自己的缓冲给外层 writer，
-// 外层（trace）最后收尾时才能拿到完整内容再追加面板。
+// Deprecated: v0.4 起改用 Context.OnResponseFlush —— 钩子直接挂
+// Context（pooled，reset 自动清空），不再经 request context 链拷贝。
+// 本函数保留为转发壳，将在 v1.0 移除。
 func WithResponseFlusher(c *Context, f ResponseFlusher) {
-	var list []ResponseFlusher
-	if v := c.Request.Context().Value(responseFlusherKey{}); v != nil {
-		if prev, ok := v.([]ResponseFlusher); ok {
-			list = prev
-		} else if prev, ok := v.(ResponseFlusher); ok {
-			list = []ResponseFlusher{prev}
-		}
-	}
-	list = append(list, f)
-	c.Request = c.Request.WithContext(
-		context.WithValue(c.Request.Context(), responseFlusherKey{}, list))
+	c.OnResponseFlush(f)
 }
 
 // runResponseFlusher 执行已注册的收尾器。
 func runResponseFlusher(c *Context, err error) {
-	if c.Request == nil {
-		return
-	}
-	if v := c.Request.Context().Value(responseFlusherKey{}); v != nil {
-		if fs, ok := v.([]ResponseFlusher); ok {
-			for _, f := range fs {
-				f.FlushResponse(err)
-			}
-		}
+	for _, f := range c.flushers {
+		f.FlushResponse(err)
 	}
 }
 

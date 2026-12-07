@@ -51,11 +51,12 @@ type Context struct {
 	routeVars map[string]string // 路由变量（最高优先级）
 	values    map[string]any    // 请求级共享数据（中间件传值）
 
-	once    sync.Once
-	query   url.Values
-	body    map[string]any
-	fileErr error
-	merged  map[string]any // All() 的合并缓存（SetRouteVars 时失效）
+	once     sync.Once
+	query    url.Values
+	body     map[string]any
+	fileErr  error
+	merged   map[string]any    // All() 的合并缓存（SetRouteVars 时失效）
+	flushers []ResponseFlusher // 响应收尾钩子（OnResponseFlush 注册）
 }
 
 // NewContext 构造一个请求上下文。
@@ -71,6 +72,7 @@ func (c *Context) reset(w http.ResponseWriter, r *http.Request) {
 	c.session = nil
 	c.routeVars = nil
 	c.values = nil
+	c.flushers = c.flushers[:0] // 钩子已在 serve 的 defer 里跑完，仅复用底层数组
 	c.once = sync.Once{}
 	c.query = nil
 	c.body = nil

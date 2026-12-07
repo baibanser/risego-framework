@@ -116,7 +116,7 @@ func Middleware(store cache.Store, ttl time.Duration) rise.Middleware {
 
 		// 响应体是 serve() 在中间件链返回之后才写出的，
 		// 所以回放与入缓存都必须挂到 ResponseFlusher 钩子上（见 app.go）。
-		rise.WithResponseFlusher(c, rec)
+		c.OnResponseFlush(rec)
 		return err
 	}
 }

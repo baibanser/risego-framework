@@ -229,7 +229,7 @@ func Middleware(opt Options) rise.Middleware {
 		// 返回之后才由 serve() 写出的，恢复太早会让它绕过缓冲，
 		// 面板就永远拿不到内容。收尾时（FlushResponse）再恢复。
 		_ = orig
-		rise.WithResponseFlusher(c, wrapped)
+		c.OnResponseFlush(wrapped)
 		return err
 	}
 }
