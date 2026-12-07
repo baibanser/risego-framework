@@ -219,8 +219,30 @@
   （42 也算布尔）；现对齐 TP 语义只接受 true/false/0/1（'0'/'1'）。
 - **validate 的未注册场景显式报错**：`Check(data, "creat")` 场景名拼错时，
   此前静默回落为全字段校验；现返回「场景未注册」错误。迁移：修正场景名。
+- **405 对浏览器返回 HTML 错误页**：此前 405 恒为 JSON；现在 Accept 含
+  text/html 的请求拿到 HTML 错误页（API/AJAX 不受影响）。迁移：若有
+  前端逻辑依赖「405 响应体是 JSON」，改用 `X-Requested-With: XMLHttpRequest`
+  或 `Accept: application/json`。
+- **URL() 对斜杠形式生成模块地址**：此前 `app.URL("user/read")` 对未注册
+  的斜杠形式返回空串；现按 TP 语义生成模块地址（生成侧宽松）。迁移：
+  若有调用方依赖斜杠形式返回空串做降级判断，改用点分路由名
+  （点分名未注册仍返回空串）。
 
 ### 新增
+
+- **URL 反查支持 TP 模块寻址（迁移兼容）**：`app.URL("user/read")` /
+  `URL("index/user/read")` / `URL("user")` 此前对斜杠形式一律返回空串，
+  现按 TP 的 `Url::parseUrl` 语义生成模块地址——生成侧宽松，不校验
+  目标是否已注册，无效地址请求期 404。带参数时按 TP 默认 pathinfo
+  风格补默认模块前缀（`/index/user/read/id/7`，参数经多模块解析注入）；
+  值含 `/` 的参数改走查询串；不追加伪静态后缀。点分路由名优先级不变。
+  详见 migration-guide §2.2。
+- **405 响应内容协商**：浏览器（Accept: text/html）此前拿到 JSON 的
+  method not allowed，现返回 HTML 错误页（对齐 TP 的错误页行为），
+  页面含路径、方法与 Allow 清单；API/AJAX 客户端（无 text/html 偏好、
+  `application/json`、`X-Requested-With: XMLHttpRequest`）仍拿 JSON，
+  默认行为不变。OPTIONS 的 204+Allow 语义不变；route:gen 生成的 Any
+  路由让 OPTIONS 落到业务 action 维持现状（自动拦截会破坏 CORS 预检）。
 
 - **HTTP Server 超时可配置**：`Run` 此前只设 `ReadHeaderTimeout`，慢速读
   body、挂死连接与空闲连接不受保护（slowloris 变体攻击面）。现默认开启

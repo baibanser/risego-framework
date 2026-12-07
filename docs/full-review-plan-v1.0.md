@@ -112,7 +112,7 @@
 
 **R3 附加发现**：
 
-- F10（P2）：405 响应恒为 JSON（`methodNotAllowed`），浏览器请求（Accept: text/html）也拿 JSON——TP 行为是错误页，涉及 Negotiate 一致性，待议
+- F10（P2）：405 响应恒为 JSON（`methodNotAllowed`），浏览器请求（Accept: text/html）也拿 JSON——TP 行为是错误页，涉及 Negotiate 一致性，待议 → **已落地迁移版（2026-12-08）**：405 内容协商，浏览器（text/html）拿 HTML 错误页（含路径/方法/Allow，风格对齐 exception 调试页），API/AJAX 仍 JSON；OPTIONS 204+Allow 不变；Any 路由的 OPTIONS 落业务 action 维持现状（自动拦截破坏 CORS 预检，裁决登记）
 - F11（O）：HEAD 405 时框架仍写 45 字节 body（真机 net/http 会丢弃，无功能影响，浪费写出）
 - F12（正面）：serve() 的 panic 兜底/flusher defer 次序/writeTracker 防重渲染/commitSession 先于写出的顺序全部正确；ErrResponseWritten 中断路径闭环
 - F13（Y6 优化路径落地建议）：`invoke` 的全局中间件链每请求只分配 1 个闭包（idx 递进复用 next），而 group 的 wrapHandler 每中间件 1 个——Y6 修复可直接把 group 链统一到 invoke 式循环，每请求省 N-1 次分配
@@ -152,7 +152,7 @@
 - 命名根路由反查正确（"/"）
 - stripSuffix 三态语义、`/a.b/c` 中间点防误判、参数值含点（report.pdf.html）均有测试锚定
 - 多模块解析覆盖优秀：三态后缀、deny、消毒（`..`/null 字节/标签）、默认组合、url_convert 双态、真实方法优先回归（P4）共 17 个用例
-- TP 兼容差异（待议 P2）：TP 的 `url('user/read')` 模块寻址式反查未提供（本框架 URL() 仅支持命名路由）——迁移影响面在 R6 routegen 与 T10 migration-guide 对照时统一评估
+- TP 兼容差异（待议 P2）：TP 的 `url('user/read')` 模块寻址式反查未提供（本框架 URL() 仅支持命名路由）——迁移影响面在 R6 routegen 与 T10 migration-guide 对照时统一评估 → **已落地迁移版（2026-12-08）**：URL() 斜杠形式走模块寻址（TP Url::parseUrl 生成侧宽松语义），带参数按 pathinfo 风格补默认模块前缀（pathinfo 参数依赖 moduleHandler 注入，round-trip 测试锚定）；点分名优先且未注册仍空串；migration-guide §2.2 已更新
 
 #### R6 审查记录（2026-12-08 完成）
 

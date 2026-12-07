@@ -180,12 +180,29 @@ func (c *User) Show(ctx *rise.Context) (any, error)
 
 ```php
 {:url('user/read', ['id' => 7])}
+{:url('index.user.show', ['id' => 7])}   // 命名路由写法（TP 5.1 也支持）
 ```
 ```go
+// 点分路由名（推荐，生成侧严格：缺参数返回空串）
 url := app.URL("user.read", map[string]any{"id": 7})   // /user/7
+
+// 斜杠模块寻址（迁移兼容，与 TP 的 Url::parseUrl 同为生成侧宽松）
+url := app.URL("user/read")                            // /user/read
+url := app.URL("index/user/read")                      // /index/user/read
+url := app.URL("user")                                 // /user（控制器根）
+url := app.URL("user/read", map[string]any{"id": 7})   // /index/user/read/id/7
 ```
 
-多余的参数自动拼成查询串，缺必填参数返回空串（不拼半个地址）。
+命名路由的多余参数自动拼成查询串，缺必填参数返回空串（不拼半个地址）。
+
+模块寻址的差异（有意，与 TP 不同处）：
+
+- **生成侧宽松**：不校验目标 action 是否已注册，无效地址在请求期 404
+  （TP 语义一致——TP 也是生成后再 404）
+- 带参数时补默认模块前缀（如 `/index/user/read/id/7`）：pathinfo 参数
+  依赖多模块解析注入，首段必须是模块
+- 参数值含 `/` 时改走查询串（pathinfo 单段无法往返）
+- 不追加伪静态后缀（请求侧对有无后缀等价）
 
 ---
 
