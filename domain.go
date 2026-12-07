@@ -132,6 +132,15 @@ func (h *Host) add(method, path string, fn Handler) *Route {
 
 	g := h.group
 	g.tree.Add(method, path, wrapHandler(fn, g.mw))
+
+	// T2-C4：重复注册原地更新——与 App.add 同规则，内核 tree.Add 本是
+	// 覆盖语义，routes 再追加会产生幻影记录
+	for i := range g.routes {
+		if g.routes[i].Method == method && g.routes[i].Path == path {
+			g.routes[i] = RouteInfo{Method: method, Path: path}
+			return &Route{app: h.app, idx: -1}
+		}
+	}
 	g.routes = append(g.routes, RouteInfo{Method: method, Path: path})
 
 	// 域名路由不出现在 app.routes 里（route:list 单独列），
@@ -224,7 +233,10 @@ func (a *App) matchDomain(host string) (*domainGroup, string, bool) {
 	}
 
 	// 3. 泛二级：* 匹配任意 host，但 www 视为裸域（与 TP 一致）
-	if labels[0] != "www" {
+	// T2-D4：TP 的泛匹配只在 subDomain 非空时进行——host 少于 3 段
+	// （裸域 example.com）时 subDomain() 为空，泛匹配整体跳过。此前
+	// 裸域会命中 * 组且把裸域第一段当 pan 子域，与 TP 不一致。
+	if len(labels) > 2 && labels[0] != "www" {
 		if g, ok := a.domains["*"]; ok {
 			return g, labels[0], true
 		}

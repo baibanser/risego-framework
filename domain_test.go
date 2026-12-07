@@ -1,7 +1,9 @@
 package rise_test
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/baibanser/risego-framework"
@@ -126,7 +128,8 @@ func TestDomainExactBeatsWildcard(t *testing.T) {
 	}
 }
 
-// 泛二级 `*` 兜底，但 www 视为裸域（与 TP 一致）。
+// 泛二级 `*` 兜底，但 www 与裸域不参与（与 TP 一致——TP 的泛匹配
+// 只在 subDomain 非空即 host ≥ 3 段时进行，审查 T2-D4 行为变更）。
 func TestDomainCatchAll(t *testing.T) {
 	app := risetest.New(t)
 
@@ -136,11 +139,12 @@ func TestDomainCatchAll(t *testing.T) {
 		})
 	})
 
-	resp := app.Client().RequestWithHost(http.MethodGet, "anything.com", "/x")
+	// 3 段 host：命中，pan 为子域段
+	resp := app.Client().RequestWithHost(http.MethodGet, "api.anything.com", "/x")
 	if resp.Code != http.StatusOK {
 		t.Fatalf("兜底域名未命中: %d", resp.Code)
 	}
-	if resp.Body.String() != "catchall:anything" {
+	if resp.Body.String() != "catchall:api" {
 		t.Fatalf("pan_domain 错误: %q", resp.Body.String())
 	}
 
@@ -148,6 +152,12 @@ func TestDomainCatchAll(t *testing.T) {
 	resp = app.Client().RequestWithHost(http.MethodGet, "www.anything.com", "/x")
 	if resp.Code != http.StatusNotFound {
 		t.Fatalf("www 不应命中泛二级，实际 %d", resp.Code)
+	}
+
+	// 裸域（2 段）不参与泛二级匹配——TP 语义：subDomain 为空跳过泛匹配
+	resp = app.Client().RequestWithHost(http.MethodGet, "anything.com", "/x")
+	if resp.Code != http.StatusNotFound {
+		t.Fatalf("裸域不应命中泛二级（TP 语义），实际 %d", resp.Code)
 	}
 }
 
@@ -282,4 +292,65 @@ func TestDomainOrderIndependent(t *testing.T) {
 	if resp.Body.String() != "exact" {
 		t.Fatalf("精确域名应优先，与注册顺序无关: %q", resp.Body.String())
 	}
+}
+
+// ── T2 HTTP 核心回归（审查 T2-C3/C4）────────────────────────────────
+
+// C4 回归：域名组内重复注册原地更新，不得产生幻影记录。
+func TestDomainDuplicateRegistrationNoPhantom(t *testing.T) {
+	app := risetest.New(t)
+	h := func(c *rise.Context) (any, error) { return "second", nil }
+	app.Domain("api.example.com", func(d *rise.Host) {
+		d.Get("/user", func(c *rise.Context) (any, error) { return "first", nil })
+		d.Get("/user", h)
+	})
+	if n := len(app.DomainRoutes("api.example.com")); n != 1 {
+		t.Fatalf("重复注册后应只有 1 条记录，实际 %d（幻影路由）", n)
+	}
+	resp := app.Client().RequestWithHost(http.MethodGet, "api.example.com", "/user")
+	if resp.Body.String() != "second" {
+		t.Fatalf("后注册者应生效: %q", resp.Body.String())
+	}
+}
+
+// C3 回归：域名路由的 Route 元数据方法给出明确 panic，而非 index 崩溃。
+func TestDomainRouteMetadataPanicsClearly(t *testing.T) {
+	app := risetest.New(t)
+	app.Domain("api.example.com", func(d *rise.Host) {
+		d.Get("/user", func(c *rise.Context) (any, error) { return "u", nil })
+	})
+
+	// 重新构造拿 Route 句柄：Domain 注册闭包里拿不到返回值，
+	// 用单独的 Host 注册获取
+	var r *rise.Route
+	app.Domain("api2.example.com", func(d *rise.Host) {
+		r = d.Get("/user", func(c *rise.Context) (any, error) { return "u", nil })
+	})
+
+	func() {
+		defer func() {
+			if rec := recover(); rec == nil {
+				t.Fatal("域名路由 Name() 应 panic")
+			} else if !strings.Contains(fmt.Sprint(rec), "域名路由") {
+				t.Fatalf("panic 应给出明确说明，实际 %v", rec)
+			}
+		}()
+		r.Name("x")
+	}()
+	func() {
+		defer func() {
+			if rec := recover(); rec == nil {
+				t.Fatal("域名路由 Path() 应 panic")
+			}
+		}()
+		r.Path()
+	}()
+	func() {
+		defer func() {
+			if rec := recover(); rec == nil {
+				t.Fatal("域名路由 Method() 应 panic")
+			}
+		}()
+		r.Method()
+	}()
 }

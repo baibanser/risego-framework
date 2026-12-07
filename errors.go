@@ -55,10 +55,13 @@ func StatusOf(err error) (code int, msg string) {
 // Abort 构造一个带状态码的错误，交给统一异常处理器。
 //
 //	rise.Abort(404, "用户不存在")
+//
+// msg 支持多参数拼接（fmt.Sprint 语义）——此前只取第一个参数，
+// Abort(404, "id=", 42) 会静默丢掉 42（审查 T2-A1）。
 func Abort(code int, msg ...any) error {
 	m := ""
 	if len(msg) > 0 {
-		m = fmt.Sprint(msg[0])
+		m = fmt.Sprint(msg...)
 	}
 	return &HttpError{Code: code, Msg: m}
 }

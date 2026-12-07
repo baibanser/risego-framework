@@ -92,11 +92,17 @@ func (r *Response) statusOrOK() int {
 // applyHeader 把响应头与 Content-Type 应用到 w（WriteHeader 之前调用）。
 // Body 场景 ContentType 缺省时用内容嗅探；流式场景没有完整内容可嗅探，
 // 兜底 octet-stream。
+//
+// 用户经 SetHeader 显式设置的 Content-Type 优先于 ContentType 字段与
+// 内容嗅探——此前无条件 Set 会把它覆盖成嗅探结果（审查 T2-R1a）。
 func (r *Response) applyHeader(w http.ResponseWriter) {
 	for k, vs := range r.Header {
 		for _, v := range vs {
 			w.Header().Add(k, v)
 		}
+	}
+	if _, has := r.Header["Content-Type"]; has {
+		return
 	}
 	ct := r.ContentType
 	if ct == "" {

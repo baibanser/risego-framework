@@ -1053,7 +1053,14 @@ type Route struct {
 // 路由名全局唯一：重名在注册期 fail-fast panic（审查 Y8——此前
 // names[name] 静默覆盖，URL 反查悄悄指向后注册者）。同一 Route 重复
 // 调 Name 传同一个名字是幂等操作，不视为冲突。
+//
+// 域名路由（Host.Get 等）返回的 Route 不绑定全局索引，不支持命名
+// 与元数据查询，调用会得到明确 panic（审查 T2-C3——此前是 index
+// out of range [-1] 的裸崩溃）。
 func (r *Route) Name(name string) *Route {
+	if r.idx < 0 {
+		panic("rise: 域名路由不暴露全局命名——Host 组内的路由不支持 Name/URL 反查")
+	}
 	if old, ok := r.app.names[name]; ok && old != r.idx {
 		panic(fmt.Sprintf("rise: 路由名 %q 已被 %s %s 占用",
 			name, r.app.routes[old].Method, r.app.routes[old].Path))
@@ -1064,7 +1071,20 @@ func (r *Route) Name(name string) *Route {
 }
 
 // Path 返回路由路径。
-func (r *Route) Path() string { return r.app.routes[r.idx].Path }
+func (r *Route) Path() string {
+	if r.idx < 0 {
+		panic("rise: 域名路由不暴露 Route.Path()")
+	}
+	return r.app.routes[r.idx].Path
+}
+
+// Method 返回路由方法。
+func (r *Route) Method() string {
+	if r.idx < 0 {
+		panic("rise: 域名路由不暴露 Route.Method()")
+	}
+	return r.app.routes[r.idx].Method
+}
 
 // Alias 给路径起别名（路由别名）：alias 上的一切请求按 target 匹配。
 //
@@ -1264,9 +1284,6 @@ func splitAliasSegs(p string) []string {
 	}
 	return strings.Split(p, "/")
 }
-
-// Method 返回路由方法。
-func (r *Route) Method() string { return r.app.routes[r.idx].Method }
 
 // Routes 返回全部已注册路由的快照。
 func (a *App) Routes() []RouteInfo {

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/baibanser/risego-framework/cache"
 	"github.com/baibanser/risego-framework/config"
@@ -217,6 +218,9 @@ func (c *Context) DeleteCookie(name string) {
 //	uid := s.Get("uid")
 //
 // 会话在响应写出之前自动落盘并同步 Cookie，无需手动 Save。
+//
+// 池外构造（NewContext 未绑 App）时退回进程内默认管理器——与
+// Cache()/Config() 的 Default 兜底同款，不再 nil panic（审查 T2-C1）。
 func (c *Context) Session() *session.Session {
 	if c.session != nil {
 		return c.session
@@ -225,7 +229,12 @@ func (c *Context) Session() *session.Session {
 		return nil
 	}
 
-	m := c.app.Sessions()
+	var m *session.Manager
+	if c.app != nil {
+		m = c.app.Sessions()
+	} else {
+		m = defaultSessions()
+	}
 	ctx := c.Request.Context()
 
 	var id string
@@ -241,6 +250,20 @@ func (c *Context) Session() *session.Session {
 
 	c.session = s
 	return s
+}
+
+// defaultSessions 是池外 Context 的兜底会话管理器（进程内存储）。
+var defaultSession atomic.Pointer[session.Manager]
+
+func defaultSessions() *session.Manager {
+	if m := defaultSession.Load(); m != nil {
+		return m
+	}
+	m := session.NewManager(session.NewMemory())
+	if defaultSession.CompareAndSwap(nil, m) {
+		return m
+	}
+	return defaultSession.Load()
 }
 
 // Lang 返回多语言翻译器，并按 Accept-Language 自动选语言。

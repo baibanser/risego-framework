@@ -58,6 +58,25 @@
 - **routegen 非约定布局产出编译不过的代码（P2）**：控制器不在
   `app/<module>/controller/` 约定布局下时 pkgPath 推导失真（双 app / 丢
   module 段）且报错不指向根因。现 Scan 直接报清晰错误。
+- **池外 Context 调 Session() 崩溃（P1）**：`NewContext` 构造（未绑 App）
+  的 Context 调 `Session()` 直接 nil pointer panic——同族快捷方法
+  （Cache/Config/Lang 等）都有 Default 兜底，唯独它遗漏。现回退进程内
+  默认管理器。
+- **域名路由 Route 元数据方法裸崩溃（P2）**：`Host.Get(...).Name("x")`
+  触发 `index out of range [-1]`。现给出明确 panic 说明（域名路由不暴露
+  全局命名），`Path()`/`Method()` 同步防护。
+- **域名组内重复注册幻影记录（P2）**：与 App.add 的 Y3 修复同规则，
+  重复注册原地更新。
+- **显式 Content-Type 被嗅探结果覆盖（P2）**：`SetHeader("Content-Type",
+  ...)` 的用户显式设置此前被无条件覆盖。现优先级为显式设置 > ContentType
+  字段 > 内容嗅探。**行为变更**：依赖「设置被覆盖」的场景不再发生。
+- **泛二级域名 `*` 吃裸域（P2）**：TP 的泛匹配只在 subDomain 非空
+  （host ≥ 3 段）时进行，裸域 `example.com` 不参与；此前 RiseGo 的
+  `*` 组会命中裸域且把裸域第一段当 pan 子域。现对齐 TP 语义。
+  **行为变更**：依赖 `*` 接住裸域流量的部署需为裸域补注册精确组或
+  默认路由。
+- **Abort 多参数静默丢弃（O）**：`Abort(404, "id=", 42)` 只取第一个
+  参数。现按 fmt.Sprint 语义拼接全部参数。
 
 ## [0.4.0] - 2026-12-08
 
