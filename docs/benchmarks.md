@@ -13,6 +13,17 @@ go test -run=XXX -bench=. -benchmem .   # 只跑根包（路由与调度）
 环境：Apple M 系列 / Go 1.27 / macOS，`-cpu=12`。
 不同机器之间**只看数量级，不比小数位**——同机重复跑，`MatchStatic` 的波动约 ±15%。
 
+### 回归门禁
+
+发版前在本机跑一遍门禁脚本（架构评审 AR7；CI runner 噪声大，比对不上 CI）：
+
+```bash
+./scripts/bench-check.sh              # 对照 scripts/bench-baseline.txt，超 2× 判失败
+./scripts/bench-check.sh --update     # 换机器/硬件/Go 版本变更后重新生成基线
+```
+
+基线与机器绑定，`--update` 会在文件头写入生成日期与架构——**绝不在跨机器场景下引用基线文件**。
+
 ---
 
 ## 一、控制器调度：为什么删掉反射

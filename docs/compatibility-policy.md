@@ -42,6 +42,7 @@
 |---|---|---|
 | `tools/doccheck` | 导出符号有文档注释；弃用必须用 `Deprecated: ` 规范标记 | CI lint + `scripts/check.sh` |
 | `tools/depcheck` | 依赖方向：根包 fan-in 白名单 + db 底层纯净 | CI lint + `scripts/check.sh` |
+| `scripts/bench-check.sh` | 热路径基准数量级回归：对照 `scripts/bench-baseline.txt`（机器绑定基线，阈值默认 2×） | 发版前复核（本机，CI 噪声大不挂） |
 | `CHANGELOG`（人工） | Unreleased 含 Breaking Changes 节（发生 breaking 时） | 发版前复核 |
 
 ## 6. 决策依据

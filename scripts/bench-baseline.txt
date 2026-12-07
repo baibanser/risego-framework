@@ -1,0 +1,12 @@
+# 热路径基准回归基线（scripts/bench-check.sh 使用）。
+# 格式：<基准名> <最小 ns/op>
+#
+# 基线与机器绑定：换机器 / 硬件 / Go 版本变更后必须用 --update 重新生成，
+# 并在提交说明里注明机器型号与生成日期。绝不在跨机器比对时引用此文件。
+#
+# 生成：2026-12-07 / amd64 / go1.27 / Intel i5-10500 @ 3.10GHz / darwin
+DispatchClosure 0.2505
+DispatchMethodValue 1.248
+MatchStatic 73.05
+MatchParam 225.0
+ServeHTTP 1427

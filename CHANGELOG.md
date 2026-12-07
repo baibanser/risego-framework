@@ -7,6 +7,11 @@
 
 ### 新增
 
+- **基准回归门禁 `scripts/bench-check.sh`**（架构评审 AR7）：热路径基准
+  （调度/路由匹配/ServeHTTP）`-count=5` 取最小 ns/op，对照
+  `scripts/bench-baseline.txt` 机器绑定基线做数量级比对（阈值默认 2×，
+  `BENCH_THRESHOLD` 可调）；CI 不做比对（共享 runner 噪声不可信），
+  门禁挂在发版流程——打 tag 前本机必跑，换机/升级后 `--update` 重新生成基线。
 - **兼容性策略文档**（`docs/compatibility-policy.md`）：定义公开 API 面、
   0.x 期 breaking 规则（Unreleased 强制 Breaking Changes 节）、弃用流程
   （`Deprecated: ` 规范标记保留到 1.0）、1.0 后 apidiff 门禁计划。
