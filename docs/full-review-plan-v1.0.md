@@ -324,8 +324,8 @@ context.go(610)/response.go(304)/bind.go(157)/domain.go(294)/resource.go(168)/er
 - C2（Resource 撞名 panic 风险）：Y3 去重使同 path 重复注册返回同 idx，Name 幂等放行——行为正确
 
 ### 待议差异登记（不修，留 T10）
-- 4 段 host（a.b.example.com）下 pan 值语义：RiseGo 取最左段（`*` 占一段的文档化语义），TP 取 subDomain 末段
-- Bind 撞名静默跳过（保留先注册）vs Resource 撞名 panic（Y8 语义）——两种注册入口的不一致
+- 4 段 host（a.b.example.com）下 pan 值语义：RiseGo 取最左段（`*` 占一段的文档化语义），TP 取 subDomain 末段 → **已对齐 TP（2026-12-08）**：泛二级 `*` 的 pan 取 subDomain 末段（host 去掉末两段后的最后一段），倒数第二段为 www 整体跳过；`*.suffix` 形式的 pan（紧邻后缀的段）本就与 TP 泛三级一致，未动
+- Bind 撞名静默跳过（保留先注册）vs Resource 撞名 panic（Y8 语义）——两种注册入口的不一致 → **已对齐（2026-12-08）**：Bind 跨路径撞名装配期 panic（同路径动词配对 GetUserInfo+PostUserInfo 豁免，共用名字合法）
 - 入口两处短路（空段 404/deny 404）不经 serve → 无 trace 面板记录——设计合理（无中间件执行），已知悉
 
 ### 验证

@@ -227,6 +227,16 @@
   的斜杠形式返回空串；现按 TP 语义生成模块地址（生成侧宽松）。迁移：
   若有调用方依赖斜杠形式返回空串做降级判断，改用点分路由名
   （点分名未注册仍返回空串）。
+- **泛二级 `*` 的 pan 值与 www 判定对齐 TP**：4 段 host（如
+  `a.b.example.com`）此前 pan 取最左段 `a`，现按 TP 的
+  `Route::checkDomain` 取 subDomain 末段 `b`（host 去掉末两段后的最后
+  一段，根域按 2 段假设）；倒数第二段为 www 的 host（`a.www.example.com`）
+  此前误命中泛二级，现与裸域一致整体跳过。3 段 host 行为不变。
+- **Bind 自动命名撞名 fail-fast**：不同路径的自动命名冲突此前静默跳过
+  （名字保留先注册者），现装配期 panic——静默会让 `app.URL("blog.read")`
+  悄悄反查到错误地址且无提示，与 Name() 重名 panic（Y8）、Resource
+  的 fail-fast 立场对齐。同路径的动词配对（GetUserInfo + PostUserInfo
+  共用 `blog.user_info`）仍合法放行。
 
 ### 新增
 
