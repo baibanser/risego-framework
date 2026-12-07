@@ -526,6 +526,12 @@ func (q *Query) buildSelect() (string, []any, error) {
 // 此前各子构造器独立从 $1 计数，外层带参数时占位符冲突、参数错绑。
 // 返回的 end 是本查询占用的最大序号，供调用方（EXISTS/UNION）继续续接。
 func (q *Query) buildSelectAt(start int) (string, []any, int, error) {
+	if q.buildErr != nil {
+		// 链式解析阶段的错误在渲染时统一抛出。此前这里不查 buildErr，
+		// 子查询（EXISTS）内解析失败的条件会被静默跳过——外层
+		// 只查自己的 buildErr，根本看不见子查询的错。
+		return "", nil, start, q.buildErr
+	}
 	if q.table == "" {
 		return "", nil, start, fmt.Errorf("db: table not set")
 	}
@@ -570,7 +576,10 @@ func (q *Query) buildSelectAt(start int) (string, []any, int, error) {
 
 	if len(q.wheres) > 0 {
 		sb.WriteString(" WHERE ")
-		s, a, end := q.renderWheres(q.wheres, idx)
+		s, a, end, err := q.renderWheres(q.wheres, idx)
+		if err != nil {
+			return "", nil, start, err
+		}
 		sb.WriteString(s)
 		args = append(args, a...)
 		idx = end
@@ -588,7 +597,10 @@ func (q *Query) buildSelectAt(start int) (string, []any, int, error) {
 
 	if len(q.havings) > 0 {
 		sb.WriteString(" HAVING ")
-		s, a, end := q.renderWheres(q.havings, idx)
+		s, a, end, err := q.renderWheres(q.havings, idx)
+		if err != nil {
+			return "", nil, start, err
+		}
 		sb.WriteString(s)
 		args = append(args, a...)
 		idx = end
@@ -747,14 +759,18 @@ func renderOrderOne(g Grammar, o string) string {
 }
 
 // renderWheres 渲染条件链，start 用于续接占位符序号。
-func (q *Query) renderWheres(exprs []Expr, start int) (string, []any, int) {
+// 子查询（EXISTS）等构建失败时返回错误，绝不静默降级。
+func (q *Query) renderWheres(exprs []Expr, start int) (string, []any, int, error) {
 	idx := start
 	var args []any
 	// prev 始终是「已渲染条件的完整文本」：XOR 展开需要拿前文整体做布尔重写。
 	var prev string
 
 	for i, e := range exprs {
-		s, a, end := q.renderOne(e, idx)
+		s, a, end, err := q.renderOne(e, idx)
+		if err != nil {
+			return "", nil, idx, err
+		}
 		args = append(args, a...)
 		idx = end
 
@@ -779,10 +795,10 @@ func (q *Query) renderWheres(exprs []Expr, start int) (string, []any, int) {
 		}
 		prev = prev + " " + logic + " " + s
 	}
-	return prev, args, idx
+	return prev, args, idx, nil
 }
 
-func (q *Query) renderOne(e Expr, idx int) (string, []any, int) {
+func (q *Query) renderOne(e Expr, idx int) (string, []any, int, error) {
 	g := q.grammar()
 	ph := func() string {
 		idx++
@@ -791,8 +807,11 @@ func (q *Query) renderOne(e Expr, idx int) (string, []any, int) {
 
 	switch e.Kind {
 	case KindGroup:
-		s, a, end := q.renderWheres(e.Group, idx)
-		return "(" + s + ")", a, end
+		s, a, end, err := q.renderWheres(e.Group, idx)
+		if err != nil {
+			return "", nil, idx, err
+		}
+		return "(" + s + ")", a, end, nil
 
 	case KindRaw:
 		args := e.Args
@@ -803,37 +822,41 @@ func (q *Query) renderOne(e Expr, idx int) (string, []any, int) {
 			args = append([]any(nil), e.Args...)
 			e.Raw = renumberPlaceholders(e.Raw, idx)
 		}
-		return e.Raw, args, idx + len(args)
+		return e.Raw, args, idx + len(args), nil
 
 	case KindExists:
 		sub, ok := e.Value.(*Query)
 		if !ok || sub == nil {
-			return "1 = 0", nil, idx
+			return "", nil, idx, fmt.Errorf("db: EXISTS 条件缺少子查询")
 		}
 		sql, args, end, err := sub.buildSelectAt(idx)
 		if err != nil {
-			return "1 = 0", nil, idx
+			// 子查询构建失败必须向上抛错。此前静默降级为 "1 = 0"：
+			// 对 EXISTS 是 fail-closed 尚可接受，但对 NOT EXISTS 是
+			// 恒真（fail-open），会把「权限边界条件失效」伪装成
+			// 「查询通过」，与 B3 杜绝静默丢条件的立场相悖。
+			return "", nil, idx, err
 		}
 		keyword := "EXISTS"
 		if e.Not {
 			keyword = "NOT EXISTS"
 		}
 		// 子查询的占位符从 idx+1 续接外层计数，end 是子查询用到的最大序号。
-		return keyword + " (" + sql + ")", args, end
+		return keyword + " (" + sql + ")", args, end, nil
 
 	case KindColumn:
-		return g.QuoteIdent(e.Field) + " " + e.Op + " " + g.QuoteIdent(e.Raw), nil, idx
+		return g.QuoteIdent(e.Field) + " " + e.Op + " " + g.QuoteIdent(e.Raw), nil, idx, nil
 
 	case KindNull:
-		return g.QuoteIdent(e.Field) + " IS NULL", nil, idx
+		return g.QuoteIdent(e.Field) + " IS NULL", nil, idx, nil
 
 	case KindNotNull:
-		return g.QuoteIdent(e.Field) + " IS NOT NULL", nil, idx
+		return g.QuoteIdent(e.Field) + " IS NOT NULL", nil, idx, nil
 
 	case KindIn:
 		if len(e.Values) == 0 {
 			// IN 空集合恒假，避免生成非法 SQL
-			return "1 = 0", nil, idx
+			return "1 = 0", nil, idx, nil
 		}
 		var marks []string
 		var args []any
@@ -842,18 +865,18 @@ func (q *Query) renderOne(e Expr, idx int) (string, []any, int) {
 			args = append(args, v)
 		}
 		fields := q.renderInFields(e.Field)
-		return fields + " " + e.Op + " (" + strings.Join(marks, ", ") + ")", args, idx
+		return fields + " " + e.Op + " (" + strings.Join(marks, ", ") + ")", args, idx, nil
 
 	case KindBetween:
 		p1 := ph()
 		a1 := e.Values[0]
 		p2 := ph()
 		a2 := e.Values[1]
-		return g.QuoteIdent(e.Field) + " " + e.Op + " " + p1 + " AND " + p2, []any{a1, a2}, idx
+		return g.QuoteIdent(e.Field) + " " + e.Op + " " + p1 + " AND " + p2, []any{a1, a2}, idx, nil
 
 	default:
 		p := ph()
-		return g.QuoteIdent(e.Field) + " " + e.Op + " " + p, []any{e.Value}, idx
+		return g.QuoteIdent(e.Field) + " " + e.Op + " " + p, []any{e.Value}, idx, nil
 	}
 }
 

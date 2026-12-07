@@ -291,7 +291,10 @@ func (q *Query) incDec(field, op string, step []any) (int64, error) {
 
 	args := []any{delta}
 	if len(q.wheres) > 0 {
-		s, a, _ := q.renderWheres(q.wheres, 1)
+		s, a, _, err := q.renderWheres(q.wheres, 1)
+		if err != nil {
+			return 0, err
+		}
 		sb.WriteString(" WHERE ")
 		sb.WriteString(s)
 		args = append(args, a...)
@@ -481,7 +484,10 @@ func (q *Query) Update(data map[string]any) (int64, error) {
 	}
 
 	if len(q.wheres) > 0 {
-		s, a, _ := q.renderWheres(q.wheres, len(args))
+		s, a, _, err := q.renderWheres(q.wheres, len(args))
+		if err != nil {
+			return 0, err
+		}
 		sb.WriteString(" WHERE ")
 		sb.WriteString(s)
 		args = append(args, a...)
@@ -510,7 +516,10 @@ func (q *Query) Delete() (int64, error) {
 
 	var args []any
 	if len(q.wheres) > 0 {
-		s, a, _ := q.renderWheres(q.wheres, 0)
+		s, a, _, err := q.renderWheres(q.wheres, 0)
+		if err != nil {
+			return 0, err
+		}
 		sb.WriteString(" WHERE ")
 		sb.WriteString(s)
 		args = a

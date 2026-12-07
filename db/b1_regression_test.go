@@ -126,6 +126,27 @@ func TestSilentConditionDrop(t *testing.T) {
 			t.Fatal("Where 闭包内条件解析失败应报错，而不是静默丢条件")
 		}
 	})
+
+	// X4 回归：EXISTS 子查询构建失败必须向上抛错。此前静默降级为
+	// "1 = 0"，对 NOT EXISTS 是恒真（fail-open）——条件失效被伪装成
+	// 「查询全部通过」，比丢条件更隐蔽。
+	t.Run("NOT EXISTS 子查询构建失败 → 执行时报错", func(t *testing.T) {
+		q := db.Table(conn, "user").WhereNotExists(func(sub *db.Query) *db.Query {
+			return sub.Table("order").Where("uid", "bogus_op", 1)
+		})
+		if _, err := q.Select(); err == nil {
+			t.Fatal("NOT EXISTS 子查询构建失败应报错，而不是降级为恒真")
+		}
+	})
+
+	t.Run("EXISTS 子查询构建失败 → 执行时报错", func(t *testing.T) {
+		q := db.Table(conn, "user").WhereExists(func(sub *db.Query) *db.Query {
+			return sub.Table("order").Where("uid", "bogus_op", 1)
+		})
+		if _, err := q.Select(); err == nil {
+			t.Fatal("EXISTS 子查询构建失败应报错，而不是静默降级为恒假")
+		}
+	})
 }
 
 // B2 回归：XOR 展开的布尔等价性与左结合。
