@@ -166,6 +166,12 @@ jobs:
       - name: docapi（覆盖矩阵与源码一致性）
         run: go run ./tools/docapi
 
+      # 依赖方向门禁（规划 §7.1「CI 强制检查」的兑现）：根包 fan-in 白名单
+      # + db 底层纯净。新包依赖根包必须先改 tools/depcheck 白名单，
+      # 否则能力层反向抓住门面层的分层腐化会静默发生。
+      - name: depcheck（依赖方向）
+        run: go run ./tools/depcheck
+
   examples:
     name: Examples
     runs-on: ubuntu-latest

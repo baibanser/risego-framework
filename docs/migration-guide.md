@@ -391,7 +391,7 @@ for rows.Next() { /* rows.Scan(&id, &title) */ }
 
 `QueryRow` 的语义与 `database/sql` 一致：错误推迟到 `Scan` 才返回。**PostgreSQL 没有 `LastInsertID`**，取自增主键必须 `INSERT ... RETURNING id`——框架的 `InsertGetID` 内部就是这么做的。
 
-**方言层**：同一份构造器代码换数据库只产出不同 SQL。
+**方言层**：构造器层支持双方言 SQL 生成（见下表）；但运行时执行层（`App.DB`、事务、连接池）仅接入 PostgreSQL，MySQL 方言未经真实库验证，不能通过配置切换。
 
 | | PostgreSQL | MySQL |
 |---|---|---|

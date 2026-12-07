@@ -14,7 +14,7 @@
 覆盖率见 [`docs/coverage-matrix.md`](docs/coverage-matrix.md)：对照 ThinkPHP 5.1
 逐行标注实现状态，标 ❌ 的都有理由（要么有意降级，要么在 Go 里有更好的替代）。
 
-- 运行时：Go 1.27+ / PostgreSQL 18（MySQL 方言实验性）
+- 运行时：Go 1.27+ / PostgreSQL 18（MySQL 方言仅 SQL 生成层实验，运行时仅支持 PostgreSQL）
 - 模块：`github.com/baibanser/risego-framework`
 - 许可证：[Apache-2.0](LICENSE)
 - 上游规划：[`docs/risego-plan-v1.0.md`](../docs/risego-plan-v1.0.md)
@@ -255,7 +255,7 @@ err = conn.Transaction(ctx.Context(), func(tx *pgx.Tx) error {
 
 已在真实 PostgreSQL 18 上验证：`RETURNING`、`$n` 占位符、嵌套条件、`IN`/`BETWEEN`、`jsonb`、`WhereTime`、事务与 SAVEPOINT、模型 CRUD。
 
-**方言层**：`db.Query` 只生成结构，引用/占位/分页/取主键/时间函数交给 `db.Grammar`。PostgreSQL 内置为默认；MySQL 有独立实现（`db/grammar/mysql`，实验性，仅 SQL 字符串测试）。
+**方言层**：`db.Query` 只生成结构，引用/占位/分页/取主键/时间函数交给 `db.Grammar`。PostgreSQL 内置为默认；MySQL 有独立实现（`db/grammar/mysql`，实验性，仅 SQL 字符串测试）。运行时执行层（`App.DB`、事务、连接池）仅接入 PostgreSQL，不能通过配置切换方言。
 
 ## 开发
 

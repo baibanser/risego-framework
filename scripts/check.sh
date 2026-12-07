@@ -73,6 +73,7 @@ run test go test ./...
 run staticcheck go run honnef.co/go/tools/cmd/staticcheck@latest ./...
 run doccheck go run ./tools/doccheck
 run docapi go run ./tools/docapi
+run depcheck go run ./tools/depcheck
 
 # ── 与 ci.yml 的 examples job 对应 ────────────────────────────────────
 

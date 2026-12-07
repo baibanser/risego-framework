@@ -33,14 +33,18 @@ make smoke    # rise new 一个临时项目并构建（端到端）
 
 ## 提交前检查
 
-CI 会跑这四步，本地先过一遍能省一次往返：
+CI 会跑这几步，本地先过一遍能省一次往返（或直接 `./scripts/check.sh` 全跑）：
 
 ```bash
 gofmt -l .              # 应该没有输出
 go vet ./...
 go test -race ./...
 go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+go run ./tools/doccheck     # 导出符号文档注释 + 弃用规范标记
+go run ./tools/depcheck     # 依赖方向（根包 fan-in 白名单 + db 底层纯净）
 ```
+
+新包要依赖根包，必须先在 `tools/depcheck/main.go` 白名单里登记理由。
 
 ## 测试约定
 
@@ -135,5 +139,6 @@ b.origin = snapshot(rv, mt)
 - `README.md` —— 用法层面的变化
 - `docs/migration-guide.md` —— 影响 TP 迁移心智的变化（新增/修改形变）
 - `docs/m<N>-notes.md` —— 实现决策与踩过的坑
+- `docs/compatibility-policy.md` —— 兼容性承诺（弃用、breaking、版本规则）
 
 **踩坑记录比代码更有价值**：代码能读出来，当时的取舍读不出来。

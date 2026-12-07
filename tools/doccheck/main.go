@@ -5,6 +5,10 @@
 // 只看「有没有」，不看「写得好不好」——后者没法自动判定。
 // pkg.go.dev 上缺注释的符号会显得很不专业，而这是用户 go get 之后
 // 第一眼看到的东西，所以把它做成 CI 门禁。
+//
+// 另一条规则（兼容性策略）：导出符号的文档注释里只要提到弃用（deprecated），
+// 就必须用 Go 工具链可识别的规范标记「Deprecated: 」起段——否则 godoc
+// 不会渲染弃用提示、IDE 不会划删除线，弃用等于没说。
 package main
 
 import (
@@ -63,6 +67,7 @@ func main() {
 		for pkgName, pkgFiles := range pkgs {
 			_ = pkgName
 			var missing []string
+			var deprIssues []string
 			hasPkgDoc := false
 
 			for _, f := range pkgFiles {
@@ -75,6 +80,11 @@ func main() {
 					case *ast.FuncDecl:
 						if !decl.Name.IsExported() {
 							continue
+						}
+						if deprecatedMark(decl.Doc) {
+							pos := fset.Position(decl.Pos())
+							deprIssues = append(deprIssues,
+								fmt.Sprintf("func %s（%s）", decl.Name.Name, pos))
 						}
 						if decl.Doc == nil {
 							recv := ""
@@ -96,7 +106,13 @@ func main() {
 								if !s.Name.IsExported() {
 									continue
 								}
-								if specDoc(decl, s.Doc) == nil {
+								doc := specDoc(decl, s.Doc)
+								if deprecatedMark(doc) {
+									pos := fset.Position(s.Pos())
+									deprIssues = append(deprIssues,
+										fmt.Sprintf("type %s（%s）", s.Name.Name, pos))
+								}
+								if doc == nil {
 									missing = append(missing, "type "+s.Name.Name)
 								}
 							case *ast.ValueSpec:
@@ -115,7 +131,7 @@ func main() {
 				}
 			}
 
-			if len(missing) == 0 && hasPkgDoc {
+			if len(missing) == 0 && len(deprIssues) == 0 && hasPkgDoc {
 				return nil
 			}
 			rel, _ := filepath.Rel(root, path)
@@ -126,6 +142,10 @@ func main() {
 			}
 			for _, m := range missing {
 				fmt.Println("  " + m)
+				bad++
+			}
+			for _, m := range deprIssues {
+				fmt.Println("  [弃用未用规范标记] " + m)
 				bad++
 			}
 		}
@@ -148,6 +168,27 @@ func specDoc(decl *ast.GenDecl, specDoc *ast.CommentGroup) *ast.CommentGroup {
 		return decl.Doc
 	}
 	return nil
+}
+
+// deprecatedMark 判断注释是否「提到弃用却没用规范标记」。
+// 规范标记是「Deprecated: 」起段的行（Go 工具链只认这个前缀）；
+// 中文「弃用/废弃」与英文单词大小写变体都不会被 godoc/IDE 识别，同样判违规。
+// 返回 true 表示违规（或注释里只提了弃用却没有任何标记）。
+func deprecatedMark(doc *ast.CommentGroup) bool {
+	if doc == nil {
+		return false
+	}
+	text := doc.Text()
+	if !strings.Contains(strings.ToLower(text), "deprecated") {
+		return false
+	}
+	for _, c := range doc.List {
+		line := strings.TrimLeft(c.Text, "/ ")
+		if strings.HasPrefix(line, "Deprecated: ") {
+			return false
+		}
+	}
+	return true
 }
 
 func typeName(e ast.Expr) string {

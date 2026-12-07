@@ -7,6 +7,15 @@
 
 ### 新增
 
+- **兼容性策略文档**（`docs/compatibility-policy.md`）：定义公开 API 面、
+  0.x 期 breaking 规则（Unreleased 强制 Breaking Changes 节）、弃用流程
+  （`Deprecated: ` 规范标记保留到 1.0）、1.0 后 apidiff 门禁计划。
+- **依赖方向门禁 `tools/depcheck`**：兑现规划 §7.1「依赖规则 CI 强制检查」
+  ——根包 fan-in 白名单（exception/trace/console/risetest/http 扩展中间件
+  及应用层产物）+ db 底层纯净检查；已挂入 CI lint 与 `scripts/check.sh`。
+  新包依赖根包必须先改白名单并写明理由。
+- **doccheck 弃用标记检查**：导出符号注释提到弃用（deprecated）却没用
+  「Deprecated: 」规范标记时 CI 失败——godoc 渲染与 IDE 提示只认这个前缀。
 - **脚手架配置可见性补齐**：`rise new` 生成的项目新增 `config/lang.yaml`
   与 `lang/zh-cn.yaml` 多语言骨架（此前 lang 能力完全隐形）；
   `config/database.yaml` 补齐 `dsn`/`schema`/连接池四项的注释说明；
@@ -19,6 +28,16 @@
   `database.log_sql: true` 时同时驱动「日志附全文」与「面板显示 SQL 原文」，
   一个键管一个语义。指南（01/04 章）补 Trace 面板与签名 Cookie 用法，
   并修正 4.7 节过时的「CSRF 未内置」表述。
+
+### 变更
+
+- **ADR-3：route 不拆独立包**：规划中「M2 再拆」的悬置承诺正式关闭——
+  `rise.Router` 依赖 `rise.Context`，拆包产生循环依赖；根包即路由 DSL
+  （`dispatch.go`/`group.go`/`bind.go`/`url.go`）。规划文档 §7.1/§7.2 同步更新。
+- **方言边界澄清（ADR-1）**：明确运行时执行层（`App.DB`、事务、连接池、集成测试）
+  仅支持 PostgreSQL；`db/grammar/mysql` 定位为 SQL 生成层的实验性第二实现，
+  不能通过配置切换，API 与行为可能无通知变更。同步更新 `db/grammar.go` 的
+  Grammar 注释、`App.DB()` 注释、mysql 包文档、README 与迁移指南。
 
 ### 修复
 

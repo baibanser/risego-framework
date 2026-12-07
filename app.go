@@ -269,6 +269,10 @@ func (a *App) hasEvents() bool {
 //
 // 延迟连接：Boot 不碰数据库，服务能在数据库短暂不可用时完成启动，
 // 真正的连接错误在第一次使用数据库时暴露。
+//
+// 运行时方言边界（ADR-1）：本方法返回 *pgx.Conn，运行时执行层仅支持
+// PostgreSQL。db.Grammar 的 MySQL 方言只是 SQL 生成层的实验实现，
+// 不能通过配置切换运行时方言。
 func (a *App) DB() (*pgx.Conn, error) {
 	a.dbOnce.Do(func() {
 		cfg := a.Config()
