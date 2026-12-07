@@ -1049,7 +1049,15 @@ type Route struct {
 }
 
 // Name 给路由命名，之后可用 URL(name, params) 反查地址。
+//
+// 路由名全局唯一：重名在注册期 fail-fast panic（审查 Y8——此前
+// names[name] 静默覆盖，URL 反查悄悄指向后注册者）。同一 Route 重复
+// 调 Name 传同一个名字是幂等操作，不视为冲突。
 func (r *Route) Name(name string) *Route {
+	if old, ok := r.app.names[name]; ok && old != r.idx {
+		panic(fmt.Sprintf("rise: 路由名 %q 已被 %s %s 占用",
+			name, r.app.routes[old].Method, r.app.routes[old].Path))
+	}
 	r.app.routes[r.idx].Name = name
 	r.app.names[name] = r.idx
 	return r
@@ -1095,6 +1103,13 @@ func (a *App) Alias(alias, target string) {
 	// 请求期零切分。纯静态别名由 a.alias 精确匹配覆盖，不进桶。
 	if strings.Contains(alias, ":") {
 		ca := compileAlias(alias, target)
+		// A3：alias 与 target 的参数数必须一致——不一致时要么多余捕获
+		// 被静默丢弃、要么字面 ":z" 记号残留在路径里进路由参数值，
+		// 全是运行期才暴露的配置事故，注册期 fail-fast。
+		if len(ca.aParams) != len(ca.tParams) {
+			panic(fmt.Sprintf("rise: 别名 %s 与目标 %s 参数段数量不一致（%d vs %d）",
+				alias, target, len(ca.aParams), len(ca.tParams)))
+		}
 		n := len(ca.aSegs)
 		// A1：重注册先移除桶内旧条目——a.alias 直接覆盖，桶却 append，
 		// 旧条目注册序在前会继续生效，「改指」变成新旧两份并存。
@@ -1151,6 +1166,11 @@ func normalizeAliasPath(p string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
+	if p == "/" {
+		// A4：根路径别名不能剥成空串——空键在精确匹配里永不命中，
+		// Alias("/", "/posts") 会变成死配置
+		return p
+	}
 	return strings.TrimSuffix(p, "/")
 }
 
@@ -1173,8 +1193,8 @@ func (a *App) resolveAlias(path string) string {
 // matchAlias 找第一条匹配 path 的别名，返回代入参数后的目标路径。
 //
 // 匹配规则：段数相同；静态段全等；alias 的参数段（:name）匹配任意
-// 非空段并捕获。target 的参数段优先用捕获值替换，没有对应捕获时
-// 保留参数记号（交给路由层的参数匹配）。
+// 非空段并捕获。target 的参数段按捕获值一一替换（注册期校验参数数
+// 一致，审查 A3，不存在多余捕获或字面记号残留）。
 //
 // 实现走注册期预编译的桶（aliasBySegs）：请求期只按段数取桶、
 // 逐段比对，不再对每条别名做字符串切分（P2 红线）。
@@ -1262,6 +1282,10 @@ func (a *App) Routes() []RouteInfo {
 //	// → /user/7?tab=info
 //
 // 路由名不存在或必填参数缺失时返回空串（调用方自行降级）。
+//
+// 说明（T10 迁移待议项）：TP 的 url('user/read') 模块寻址式反查未提供，
+// 本方法仅支持命名路由反查；迁移影响面在 T10 全局收口时对照
+// migration-guide 统一评估。
 func (a *App) URL(name string, params ...map[string]any) string {
 	idx, ok := a.names[name]
 	if !ok {
@@ -1324,6 +1348,10 @@ func (a *App) URL(name string, params ...map[string]any) string {
 }
 
 // methodNotAllowed 生成 405 或 OPTIONS 响应。
+//
+// 说明（审查 F10，待议项）：405 响应恒为 JSON，不做内容协商——浏览器
+// Accept: text/html 也拿到 JSON，而 TP 是错误页。是否引入协商取决于
+// 错误渲染体系统一方案，当前维持 JSON（错误页由 a.errs 渲染器负责）。
 func (a *App) methodNotAllowed(r *http.Request, allowed []string) *Response {
 	allow := strings.Join(allowed, ", ")
 

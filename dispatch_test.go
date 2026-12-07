@@ -183,3 +183,52 @@ func formBody(fields map[string]string) io.Reader {
 	}
 	return strings.NewReader(vals.Encode())
 }
+
+// ── Fix-3 回归（审查 D2/D5）──────────────────────────────────────────
+
+// D2 回归：协议相对 Referer（"//evil.com"）按跨域拒绝，不得进跳转目标。
+func TestDispatchRejectsProtocolRelativeReferer(t *testing.T) {
+	app := risetest.New(t)
+	app.Get("/save", func(c *rise.Context) (any, error) {
+		return c.Success("保存成功"), nil
+	})
+
+	const bad = "//evil.example.com/phish"
+	ajax := app.Client().RequestWith(http.MethodGet, "/save", map[string]string{
+		"Referer":          bad,
+		"X-Requested-With": "XMLHttpRequest",
+	})
+	var body map[string]any
+	if err := json.Unmarshal(ajax.Body.Bytes(), &body); err != nil {
+		t.Fatalf("JSON 解析失败: %v", err)
+	}
+	if body["url"] == bad {
+		t.Fatalf("协议相对地址应被拒绝，实际透传 %v", body["url"])
+	}
+	if body["url"] != "" {
+		t.Fatalf("拒绝后 url 应为空串，实际 %v", body["url"])
+	}
+}
+
+// D5 回归：Success 参数序笔误（秒数在前）不再静默丢 url。
+func TestDispatchStringArgPositionTolerant(t *testing.T) {
+	app := risetest.New(t)
+	app.Get("/save", func(c *rise.Context) (any, error) {
+		// 笔误形态：wait 写在前、url 在后——TP 固定签名迁移常见
+		return c.Success("保存成功", 2, "/user"), nil
+	})
+
+	resp := app.Client().RequestWith(http.MethodGet, "/save", map[string]string{
+		"X-Requested-With": "XMLHttpRequest",
+	})
+	var body map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatalf("JSON 解析失败: %v", err)
+	}
+	if body["url"] != "/user" {
+		t.Fatalf("string 参数应识别为 url，实际 %v", body["url"])
+	}
+	if body["wait"] != float64(2) {
+		t.Fatalf("wait 应为 2，实际 %v", body["wait"])
+	}
+}

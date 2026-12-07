@@ -339,3 +339,40 @@ func TestURLRejectsSlashInPathParam(t *testing.T) {
 		t.Fatalf("空格值应照常转义: %q", u)
 	}
 }
+
+// ── Fix-3 回归（审查 Y8/A3/A4）───────────────────────────────────────
+
+// Y8 回归：路由名重名注册期 fail-fast，URL 反查不再被静默顶掉。
+func TestDuplicateRouteNamePanics(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("路由名重名应 panic，实际静默覆盖")
+		}
+	}()
+	app := rise.New()
+	app.Get("/a", func(c *rise.Context) (any, error) { return "a", nil }).Name("same")
+	app.Get("/b", func(c *rise.Context) (any, error) { return "b", nil }).Name("same")
+}
+
+// A3 回归：别名与目标参数段数量不一致注册期 panic。
+func TestAliasParamCountMismatchPanics(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("别名参数数不匹配应 panic")
+		}
+	}()
+	app := rise.New()
+	// alias 2 参数 → target 1 参数：多余捕获会被静默丢弃
+	app.Alias("/x/:a/:b", "/posts/:id")
+}
+
+// A4 回归：根路径别名生效（此前 normalize 把 "/" 剥成空串，永不命中）。
+func TestRootAlias(t *testing.T) {
+	app := rise.New()
+	app.Get("/posts", func(c *rise.Context) (any, error) { return "posts", nil })
+	app.Alias("/", "/posts")
+
+	if w := do(app, http.MethodGet, "/"); w.Code != 200 || w.Body.String() != "posts" {
+		t.Fatalf("根路径别名应生效: %d %q", w.Code, w.Body.String())
+	}
+}

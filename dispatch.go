@@ -186,7 +186,13 @@ func safeJumpURL(u string) string {
 		return ""
 	}
 	if parsed.Scheme == "" {
-		return u // 相对路径（含 "//host/path" 协议相对形式，不会执行脚本）
+		// D2：协议相对地址（"//evil.com/phish"）scheme 解析为空，但浏览器
+		// 会按当前协议补全后跳到外域——注释原本只考虑了「不执行脚本」，
+		// 漏了跨域导航这个钓鱼向量。按不可信地址处理，直接拒绝。
+		if strings.HasPrefix(u, "//") {
+			return ""
+		}
+		return u // 相对路径
 	}
 	switch strings.ToLower(parsed.Scheme) {
 	case "http", "https":
@@ -230,14 +236,16 @@ func (c *Context) Result(data any, code int, msg string) *Response {
 //	Success("ok")
 //	Success("ok", "/user")
 //	Success("ok", "/user", 2)
+//
+// string 一律视为 url、int 一律视为 wait，与位置无关——TP 固定签名
+// success(msg, url, wait) 迁移过来的笔误（如 Success("ok", 2, "/user")
+// 把秒数写在前）不再静默丢掉 url（审查 D5）。
 func pickJumpArgs(args []any) (url string, wait int) {
 	wait = 3 // TP 默认 3 秒
-	for i, a := range args {
+	for _, a := range args {
 		switch v := a.(type) {
 		case string:
-			if i == 0 {
-				url = v
-			}
+			url = v
 		case int:
 			wait = v
 		}

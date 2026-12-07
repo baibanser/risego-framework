@@ -218,3 +218,25 @@ func TestNoAppDir(t *testing.T) {
 		t.Fatalf("空结果应给出提示:\n%s", src)
 	}
 }
+
+// G1 回归：控制器不在 app/<module>/controller/ 约定布局下时，
+// Scan 必须报清晰错误，而不是生成 pkgPath 失真、编译不过的代码。
+func TestScanRejectsNonconventionalLayout(t *testing.T) {
+	root := t.TempDir()
+	ctrlDir := filepath.Join(root, "app", "controller")
+	if err := os.MkdirAll(ctrlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "package controller\n\nimport rise \"github.com/baibanser/risego-framework\"\n\ntype User struct{}\n\nfunc NewUser() *User { return &User{} }\n\nfunc (u *User) Read(c *rise.Context) (any, error) { return nil, nil }\n"
+	if err := os.WriteFile(filepath.Join(ctrlDir, "user.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := routegen.Scan(root, "demo")
+	if err == nil {
+		t.Fatal("非约定布局应报错，实际静默产出失真的 pkgPath")
+	}
+	if !strings.Contains(err.Error(), "app/<module>/controller") {
+		t.Fatalf("错误信息应指向约定布局根因: %v", err)
+	}
+}

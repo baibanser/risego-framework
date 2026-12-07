@@ -67,6 +67,17 @@ func Scan(root, modulePath string) (*Result, error) {
 			return nil
 		}
 
+		// G1：pkgPath 与 module 的推导都依赖约定布局
+		// app/<module>/controller/（文件恰好三层深）。偏离时推导必然失真
+		// ——直接放在 app/controller/ 下会产出 demo/app/app/... 双 app
+		// import 且 module 误判，嵌套 controller 子目录会丢掉 module 段，
+		// 生成的代码编译不过且报错不指向根因。宁可在此报清晰错误。
+		grandparent := filepath.ToSlash(filepath.Dir(filepath.Dir(filepath.Dir(path))))
+		if grandparent != filepath.ToSlash(appDir) {
+			return fmt.Errorf("routegen: %s 不在 app/<module>/controller/ 约定布局下"+
+				"（控制器文件必须直接位于 controller 目录一层），无法生成路由", path)
+		}
+
 		module := moduleOf(root, path)
 		found, err := parseFile(path, module, modulePath)
 		if err != nil {

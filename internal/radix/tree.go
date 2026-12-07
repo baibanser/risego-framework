@@ -1,9 +1,13 @@
 // Package radix 提供路由匹配内核。
 //
-// M0 实现「按路径段切分的前缀树」：静态段 O(1)、参数段 :name。
-// 匹配过程不分配（路径变量表在遇到第一个参数时才创建），
-// M2 会替换为压缩前缀树（radix tree）+ 正则约束 + 可选变量 [:name]，
-// 但对外接口保持不变，替换对上层透明。
+// 实现是「按路径段切分的前缀树」：静态段优先、参数段 :name 兜底、
+// "*" 通配方法、HEAD 自动回退 GET。匹配过程不分配（路径变量表在
+// 遇到第一个参数时才创建）。
+//
+// 说明：包注释曾承诺「M2 替换为压缩前缀树 + 正则约束 + 可选变量
+// [:name]」，三者均未实现且无排期（全量审查 Y1 裁决，见
+// docs/full-review-plan-v1.0.md）；TP 的 [:name] 可选变量同样不支持，
+// 勿据此做迁移决策。若未来引入压缩树，对外接口保持不变。
 package radix
 
 import (
@@ -160,6 +164,12 @@ func nextSeg(path string) (seg, rest string) {
 
 // Allowed 返回该路径已注册的方法列表，用于区分 405 与 404。
 // 路径不存在时返回 nil。
+//
+// 语义边界（审查 F1，待议项）：只按与请求路径同形态（静态/参数结构
+// 一致）的路由汇总方法，不含参数段替代路径——GET /user/list +
+// POST /user/:id 时 PUT /user/list 的 Allow 只列 GET。是否应并入参数
+// 形态的方法取决于「/user/list 与 /user/:id 是否同一资源」的语义
+// 裁决，当前维持精确形态。
 func (t *Tree) Allowed(path string) []string {
 	var vars map[string]string
 	n, ok := t.walk(t.root, path, &vars)
