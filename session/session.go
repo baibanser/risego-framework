@@ -102,13 +102,13 @@ func (m *Manager) New() *Session {
 
 // Session 是一次会话。
 type Session struct {
-	m        *Manager
-	id       string
-	oldID    string // 轮换前的旧 ID，Commit 时销毁其服务端记录
-	data     map[string]any
-	dirty    bool
-	isNew    bool
-	gone     bool // 已销毁
+	m     *Manager
+	id    string
+	oldID string // 轮换前的旧 ID，Commit 时销毁其服务端记录
+	data  map[string]any
+	dirty bool
+	isNew bool
+	gone  bool // 已销毁
 }
 
 // ID 返回会话 ID。

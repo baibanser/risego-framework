@@ -105,6 +105,18 @@
 
 ### 变更
 
+- **`rise.Download` 流式化，不再整块读进内存**：此前 `os.ReadFile` 把整个文件
+  读进 `Body`——大文件（CSV 导出、视频）每个请求占满一份内存，且不支持
+  `Range`。现改为惰性打开（构造期只 `os.Open`+`Stat`，文件不存在/是目录仍
+  立即返回 404，与旧行为一致），写出经 `io.Copy` 逐块传输；请求链路里可
+  Seek 的内容自动升级为 `http.ServeContent`——免费获得 Range 断点续传、
+  `Last-Modified` 条件请求与 206/416 状态语义。`Response` 新增 `Content`
+  `io.Reader` 与 `ModTime` 字段承载流式语义（`Body` 与 `Content` 互斥）；
+  写出方在写完（含出错路径）后关闭实现了 `io.Closer` 的 Content，调用方
+  无需手动管理文件句柄。
+- **`Negotiate` 的流式出口**：控制器可直接 `return someReader`——逐块透传
+  不落内存。与上一条共用 `Response.Content` 通道。
+
 - **生产环境调试守卫改为「显式 opt-in 才放行」**：`app.env=production` 下配置写
   `debug: true` 仍拒绝启动，但 `rise.WithDebug(true)` 现在可放行（启动 Warn 留痕），
   用于生产临时排查——此前所有生产调试一律被拦，该选项在生产等于失效。
@@ -128,6 +140,12 @@
   crypto/rand.Read 自 Go 1.24 起不返回错误（失败即 panic），避免后人误判为漏处理。
 
 ### 修复
+
+- **`Negotiate` 缺 `io.Reader` / `*template.HTML` 分支（文档承诺与实现不符）**：
+  `doc.go` 明确写着「`io.Reader` → 流式透传」「`*template.HTML` → HTML 原样
+  输出」，但类型分支没有这两个 case——返回 `io.Reader` 会被 `json.Marshal`
+  成 `{}` 静默输出，返回 `*template.HTML` 同样落进 JSON 分支。两个分支已补齐
+  （io.Reader 走新增的流式通道）。
 
 - **框架级 panic 兜底**：handler/中间件 panic 此前穿透到 net/http——客户端
   拿到连接重置、会话不落盘、错误渲染器接不到。现 `serve` 内 recover：

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -427,7 +428,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// 域名组内未命中：405 与 404 都按该组判定，不落回默认组。
-		// 走 serve 让中间件链生效（trace 面板可见、gzip 正常），
+		// 走 serve 让中间件链生效（trace 面板可见），
 		// 并经 c.Writer 写出——直写 w 会绕过中间件替换的 Writer。
 		if allowed := a.allowedInDomain(dg, reqPath); len(allowed) > 0 {
 			resp := a.methodNotAllowed(r, allowed)
@@ -559,13 +560,34 @@ func (a *App) serve(c *Context, w http.ResponseWriter, r *http.Request, h Handle
 		return
 	}
 	// 写 c.Writer 而不是形参 w：中间件可能替换 c.Writer 来缓冲或改写响应
-	// （trace 面板、gzip、CORS 都在这么做）。用 w 会绕过它们，
+	// （trace 面板、CORS 都在这么做）。用 w 会绕过它们，
 	// 表现就是「中间件装了但完全没效果」——这类问题很难从现象反推。
-	werr := resp.WriteTo(c.Writer)
+	werr := writeResponse(c, resp)
 	if werr != nil {
 		flushErr = werr
 		a.Log().Error("write response failed", "err", werr)
 	}
+}
+
+// writeResponse 在请求链路里写出协商结果。
+//
+// 流式 Content 可 Seek 时升级为 http.ServeContent：自动获得 Range
+// （断点续传/拖动进度条）、If-Modified-Since（配 ModTime）与 206/416
+// 状态语义。name 传空串——Content-Type 已由 applyHeader 显式设置，
+// 不让 ServeContent 按扩展名猜测覆盖。
+func writeResponse(c *Context, resp *Response) error {
+	if resp.Content != nil {
+		resp.applyHeader(c.Writer)
+		if rs, ok := resp.Content.(io.ReadSeeker); ok {
+			// ServeContent 自己写错误页（416/500），不返回错误——
+			// 出错细节在它内部已按 HTTP 语义响应给客户端。
+			defer closeContent(resp.Content)
+			http.ServeContent(c.Writer, c.Request, "", resp.ModTime, rs)
+			return nil
+		}
+		return resp.writeContent(c.Writer, resp.statusOrOK())
+	}
+	return resp.WriteTo(c.Writer)
 }
 
 // ResponseFlusher 是响应写出后的收尾钩子。
