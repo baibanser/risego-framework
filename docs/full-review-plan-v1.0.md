@@ -398,6 +398,37 @@ session（session.go/store.go/flash.go 836 行）+ cache（cache.go/store.go/red
 ### 验证
 临时验证 3 项（CF-1/K-2/S-13 坐实，S-13 数据触目：28/32）已删；正式回归 +4（session 并发 Write 32 路、cache 并发 Set 32 路、Increment TTL 保留、uint8/16 往返）；全量 -race 绿、check.sh 11 项全绿。
 
+## T5 HTTP 组件层审查记录（2026-12-08，随审随修）
+
+### 审查面
+binding(256) + cookie(209) + csrf(127) + upload(433) + reqcache(207) + pprof(60) + internal/token(43)，合计 ~2,500 行（含测试）。
+
+### 正面结论
+- **CSRF fail-closed**：会话缺失/令牌为空一律判负；安全方法只惰性保活令牌；常量时间比较；表单字段名与会话键同源（internal/token），不存在存取错位
+- **CSRF × multipart 通路核对通过**：`Context.initParams` 对 multipart/form-data 走 ParseForm 填充 PostForm——文件上传表单带 `__token__` 可正常校验
+- **cookie 签名绑名**：MAC 输入含 Cookie 名（防低敏签名移植到高敏名）+ 常量时间比较 + MaxAge 签名时效校验；RawURL base64 值不与 "|" 分隔符冲突；HTTPOnly 默认 true
+- **upload 防线完整**：sanitize 去路径成分与空字节、内容嗅探（512 字节头）、O_EXCL 原子拒绝覆盖、写失败清残片、crypto/rand 随机名
+- **reqcache 与框架协作核对**：codec `[]byte` 专用 tBytes 标签，快照跨驱动往返无损；OnResponseFlush FIFO 顺序（reqcache 先收尾回放，trace 后收尾追加面板）；Set-Cookie 不入缓存
+- **pprof 设计正确**：独立 mux 不污染 DefaultServeMux，Index 内部转发命名 profile（heap/goroutine 等），默认禁用
+
+### 坐实并修复（5 项）
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| RC-1 | P1 | reqcache recorder 非 200 状态码丢失：`WriteHeader(非200)` 只记录不透传，bypass 后 `FlushResponse` 提前 return——**实测 418→200**，错误页/重定向全部变 200（含框架 500 错误页经 recorder 的路径） | 非 200 立即透传状态码并标记 BYPASS；`direct()` 补齐超限 bypass 的默认 200 透传；正式回归 2 测（手写 418 + 错误页 500） |
+| RC-2 | P2 | 包文档承诺 `X-Rise-Cache: HIT/MISS/BYPASS` 三态，代码只实现 HIT | 未命中 MISS、命中覆盖 HIT、非 200/超限/handler 出错 BYPASS；补 1 测 |
+| RC-3 | P2 | pprof 前缀匹配 `/debug/pprof` 过宽，`/debug/pprof-evil` 等无关路径被吞（返回 pprof mux 的 404 并短路路由，排查误导） | 路径边界精确匹配：`p == "/debug/pprof" || HasPrefix(p, "/debug/pprof/")` |
+| B-1 | P2 | binding toInt/toBool/toFloat 缺 uint 系分支——cache 解码出的 uint64 绑定到结构体报 "cannot convert"（与 T4 codec K-2 同类缺口） | 补齐 uint/8/16/32/64 分支，补 1 测 |
+| U-1 | P2 | upload.StampName 同秒同扩展名生成同名文件，Save 对显式名默认覆盖——静默丢文件 | 加 4 字节 crypto/rand 随机段，测试同步更新并断言两次生成不重名 |
+
+### 登记不改（O/待议）
+- CK-O1：cookie.Delete 不透传 per-cookie Option——浏览器删除匹配只看 name+path+domain，Secure/HttpOnly 不参与，风险低
+- U-O1：upload `sniff`（validate.go）与 `sniffMime`（upload.go）双实现，前者无 Seek 重置——每次 Open 都是新句柄故均正确，合并属清理项
+- B-O1：binding 不支持嵌套结构体/time.Time 字段——报 "unsupported target type" 明确报错，扩展留待需求出现
+- RC-O1：reqcache 缓存键含 URI 原始顺序，同参数不同顺序视为不同键——与 TP 一致，登记即可
+
+### 验证
+临时验证 1 项（RC-1 坐实，418→200）已删；正式回归 +4（非 200 透传、错误页 500 保真、MISS/HIT 标记、uint 系绑定）；StampName 测试随 U-1 更新；全量测试绿、check.sh 11 项全绿。
+
 ## 四、执行顺序与验证手段
 
 ```
@@ -421,7 +452,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 | T2 HTTP 核心 | 未开始 | — | |
 | T3 横切 | ✅ 完成 | container singleflight 核对通过（历史竞态无重演）；AR5 挂档受控；坐实修复 6 项（panic 兜底被缓冲 writer 击穿 P1×2、trace 大响应状态码、event once 通配、config.Bool 数字、lang.Clone 竞态），exception 零测试已补 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T4 会话缓存 | ✅ 完成 | AR6 评估：触发条件已到，双 go-redis 连接确认，共享工厂建议待裁决；坐实修复 3 项（文件驱动同键并发写 ENOENT P1——实测 28/32 失败、File.Increment 重置 TTL、codec 缺 uint8/16），见 §三 T4 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
-| T5 HTTP 组件 | 未开始 | — | |
+| T5 HTTP 组件 | ✅ 完成 | CSRF fail-closed/cookie 签名绑名/upload 防线/reqcache 协作全部核对通过；坐实修复 5 项（**reqcache 非 200 状态码丢失 P1——实测 418→200**、X-Rise-Cache 三态补齐、pprof 前缀边界、binding uint 分支、StampName 同秒覆盖），见 §三 T5 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T6 数据层 | 未开始 | — | 可拆 db/orm 两批 |
 | T7 视图模板 | 未开始 | — | |
 | T8 校验 | 未开始 | — | |

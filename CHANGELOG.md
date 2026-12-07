@@ -105,6 +105,22 @@
   保留语义，三驱动不一致）。现保留原条目的过期时间。
 - **cache 编码缺 uint8/uint16 分支（P2）**：这两个类型走 JSON 退化
   为 float64，类型断言静默失败。现按整数精确保留。
+- **reqcache 非 200 状态码丢失（P1）**：响应缓存 recorder 对非 200
+  只记录不透传，bypass 后收尾钩子直接返回——错误页、重定向、418
+  全部以 200 状态发出（实测坐实）。现非 200 立即透传状态码并标记
+  BYPASS。**行为变更**：经缓存中间件的错误响应状态码恢复正常。
+- **X-Rise-Cache 只有 HIT 态（P2）**：包文档承诺 HIT/MISS/BYPASS
+  三态，实际未命中无标记。现未命中 MISS、命中覆盖 HIT、放弃缓存
+  （非 200 / 超限 / handler 出错）标记 BYPASS。
+- **pprof 前缀匹配过宽（P2）**：`/debug/pprof-evil` 等无关路径命中
+  前缀后被 pprof mux 以 404 短路，路由自己的 404/处理逻辑被遮蔽。
+  现按路径边界精确匹配。
+- **binding 缺 uint 系分支（P2）**：cache 解码出的 uint64 等来源
+  绑定到结构体字段报 "cannot convert"。现 toInt/toBool/toFloat 补齐
+  uint/8/16/32/64 分支（与 codec K-2 修复同类对齐）。
+- **upload.StampName 同秒覆盖（P2）**：同一秒内两个同扩展名上传
+  生成完全相同的文件名，Save 对显式名默认覆盖——静默丢文件。现
+  文件名加 4 字节 crypto/rand 随机段。
 
 ## [0.4.0] - 2026-12-08
 
