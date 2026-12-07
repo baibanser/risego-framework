@@ -141,3 +141,27 @@ func TestSnake(t *testing.T) {
 		}
 	}
 }
+
+// uint 系数值（如 cache 解码出的 uint64）绑定到 int / uint 字段。
+// 与 cache codec 的 uint 分支（K-2 修复）保持同类覆盖。
+func TestBindUintSources(t *testing.T) {
+	type Req struct {
+		Num  int     `form:"num"`
+		UNum uint    `form:"unum"`
+		Flt  float64 `form:"flt"`
+		Flag bool    `form:"flag"`
+	}
+	var r Req
+	err := binding.Struct(map[string]any{
+		"num":  uint64(42),
+		"unum": uint(7),
+		"flt":  uint16(3),
+		"flag": uint8(1),
+	}, &r)
+	if err != nil {
+		t.Fatalf("uint 系来源应可绑定: %v", err)
+	}
+	if r.Num != 42 || r.UNum != 7 || r.Flt != 3 || !r.Flag {
+		t.Fatalf("绑定结果不符: %+v", r)
+	}
+}

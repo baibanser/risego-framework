@@ -1,6 +1,7 @@
 package reqcache_test
 
 import (
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -98,6 +99,66 @@ var errInternal = &simpleErr{"boom"}
 type simpleErr struct{ msg string }
 
 func (e *simpleErr) Error() string { return e.msg }
+
+// 非 200 状态码必须原样透传：bypass 路径不再缓冲，WriteHeader 立即
+// 转发给底层 writer——修复前状态码被 recorder 吞掉，客户端拿到 200。
+func TestNon200StatusPassthrough(t *testing.T) {
+	store := cache.NewMemory()
+	app := risetest.New(t)
+	app.Use(reqcache.Middleware(store, time.Minute))
+
+	app.Get("/teapot", func(c *rise.Context) (any, error) {
+		c.Writer.WriteHeader(http.StatusTeapot)
+		_, _ = c.Writer.Write([]byte("short and stout"))
+		return nil, nil
+	})
+
+	r := app.Client().Get("/teapot")
+	if r.Code != http.StatusTeapot {
+		t.Fatalf("非 200 状态码应透传，want 418 got %d", r.Code)
+	}
+	if got := r.Header().Get("X-Rise-Cache"); got != "BYPASS" {
+		t.Fatalf("非 200 应标记 BYPASS, got %q", got)
+	}
+	// 418 不入缓存：第二次仍执行 handler
+	r2 := app.Client().Get("/teapot")
+	if r2.Code != http.StatusTeapot {
+		t.Fatalf("错误响应不应缓存，want 418 got %d", r2.Code)
+	}
+}
+
+// handler 返回错误时框架渲染错误页：状态码（500）与 BYPASS 标记都要保真，
+// 修复前错误页状态码丢失变成 200。
+func TestErrorPageStatusPreserved(t *testing.T) {
+	store := cache.NewMemory()
+	app := risetest.New(t)
+	app.Use(reqcache.Middleware(store, time.Minute))
+
+	app.Get("/boom", func(c *rise.Context) (any, error) {
+		return nil, errInternal
+	})
+
+	r := app.Client().Get("/boom")
+	if r.Code != http.StatusInternalServerError {
+		t.Fatalf("错误页状态码应保真，want 500 got %d", r.Code)
+	}
+}
+
+// X-Rise-Cache 标记：未命中 MISS，命中 HIT（覆盖 MISS）。
+func TestCacheMarkMissAndHit(t *testing.T) {
+	store := cache.NewMemory()
+	app := risetest.New(t)
+	app.Use(reqcache.Middleware(store, time.Minute))
+
+	app.Get("/m", func(c *rise.Context) (any, error) { return "ok", nil })
+
+	if got := app.Client().Get("/m").Header().Get("X-Rise-Cache"); got != "MISS" {
+		t.Fatalf("首次请求应标记 MISS, got %q", got)
+	}
+	if got := app.Client().Get("/m").Header().Get("X-Rise-Cache"); got != "HIT" {
+		t.Fatalf("第二次请求应标记 HIT, got %q", got)
+	}
+}
 
 // 超大响应放弃缓存但内容完整。
 func TestOversizeBypass(t *testing.T) {

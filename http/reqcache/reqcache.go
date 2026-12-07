@@ -104,6 +104,10 @@ func Middleware(store cache.Store, ttl time.Duration) rise.Middleware {
 			}
 		}
 
+		// 未命中：先打 MISS 标记（命中路径会覆盖为 HIT，放弃缓存的
+		// 路径会在直通前改写为 BYPASS）。
+		c.Writer.Header().Set("X-Rise-Cache", "MISS")
+
 		rec := &responseRecorder{
 			ResponseWriter: c.Writer,
 			key:            key,
@@ -149,8 +153,13 @@ func (r *responseRecorder) WriteHeader(code int) {
 	r.status = code
 	if code != http.StatusOK {
 		r.bypass = true
+		// 非 200 必须立即透传状态码：缓冲只为缓存 200 服务，
+		// 错误状态不该也不可能等 flush——flush 对 bypass 直接返回，
+		// 状态码会永远丢失，客户端拿到 200 的错误页（实测 418→200）。
+		r.Header().Set("X-Rise-Cache", "BYPASS")
+		r.ResponseWriter.WriteHeader(code)
 	}
-	// 缓冲模式下不透传：status 记下来，flush 时统一写出
+	// 200 则缓冲：status 记下来，flush 时统一写出
 }
 
 func (r *responseRecorder) Write(p []byte) (int, error) {
@@ -173,6 +182,8 @@ func (r *responseRecorder) Write(p []byte) (int, error) {
 // direct 绕过缓冲直写底层 writer（放弃缓存的路径）。
 func (r *responseRecorder) direct(p []byte) (int, error) {
 	if !r.wroteHeader {
+		// 超限 bypass 且状态未记录：默认 200 直通，标记后写体
+		r.Header().Set("X-Rise-Cache", "BYPASS")
 		r.ResponseWriter.WriteHeader(http.StatusOK)
 		r.wroteHeader = true
 	}
@@ -193,6 +204,11 @@ func (r *responseRecorder) FlushResponse(handlerErr error) {
 	status := r.status
 	if status == 0 {
 		status = http.StatusOK
+	}
+	if handlerErr != nil {
+		// handler 出错：内容照常回放（缓冲模式必须有人把它写出去），
+		// 但不入缓存，并打 BYPASS 标记。
+		r.Header().Set("X-Rise-Cache", "BYPASS")
 	}
 	r.ResponseWriter.WriteHeader(status)
 	if r.buf.Len() > 0 {

@@ -1,6 +1,7 @@
 package upload
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -191,7 +192,12 @@ func containsFold(list []string, target string) bool {
 	return false
 }
 
-// StampName 生成「时间戳 + 随机」文件名，适合需要可读顺序的场景。
+// StampName 生成「时间戳 + 随机 + 扩展名」文件名，适合需要可读顺序的场景。
+//
+// 随机段不可省：同一秒内两个同扩展名的上传会生成完全相同的名字，
+// 而 Save 对显式名字默认覆盖——没有随机段就是静默丢文件。
 func (f *File) StampName() string {
-	return fmt.Sprintf("%s%s", time.Now().Format("20060102150405"), f.Ext())
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%s_%s%s", time.Now().Format("20060102150405"), hex.EncodeToString(b[:]), f.Ext())
 }

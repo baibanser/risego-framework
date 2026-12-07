@@ -51,7 +51,11 @@ var pprofMux = func() *http.ServeMux {
 // ErrResponseWritten 短路 serve 的后续输出——与缓存命中同一官方通道。
 func Middleware(opts Options) rise.Middleware {
 	return func(c *rise.Context, next rise.Next) error {
-		if !opts.Enabled || !strings.HasPrefix(c.URL.Path, "/debug/pprof") {
+		// 前缀匹配必须含路径边界：只写 "/debug/pprof" 会吞掉
+		// /debug/pprof-evil 这类无关路径，用户拿到的是 pprof mux 的
+		// 404 而不是路由自己的 404，排查时容易看错方向。
+		p := c.URL.Path
+		if !opts.Enabled || (p != "/debug/pprof" && !strings.HasPrefix(p, "/debug/pprof/")) {
 			return next()
 		}
 		pprofMux.ServeHTTP(c.Writer, c.Request)

@@ -190,6 +190,18 @@ func toBool(v any) (bool, error) {
 		return x != 0, nil
 	case int:
 		return x != 0, nil
+	case int64:
+		return x != 0, nil
+	case uint:
+		return x != 0, nil
+	case uint8:
+		return x != 0, nil
+	case uint16:
+		return x != 0, nil
+	case uint32:
+		return x != 0, nil
+	case uint64:
+		return x != 0, nil
 	}
 	return false, fmt.Errorf("cannot convert %T to bool", v)
 }
@@ -200,6 +212,10 @@ func toInt(v any) (int64, error) {
 		return int64(x), nil
 	case int64:
 		return x, nil
+	case uint:
+		return int64(x), nil
+	case uint64:
+		return int64(x), nil
 	case float64:
 		return int64(x), nil
 	case string:
@@ -222,6 +238,16 @@ func toFloat(v any) (float64, error) {
 	case int:
 		return float64(x), nil
 	case int64:
+		return float64(x), nil
+	case uint:
+		return float64(x), nil
+	case uint8:
+		return float64(x), nil
+	case uint16:
+		return float64(x), nil
+	case uint32:
+		return float64(x), nil
+	case uint64:
 		return float64(x), nil
 	case string:
 		return strconv.ParseFloat(strings.TrimSpace(x), 64)

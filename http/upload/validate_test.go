@@ -181,12 +181,17 @@ func TestSniffDoesNotConsumeStream(t *testing.T) {
 
 func TestStampName(t *testing.T) {
 	f := readFile(t, "a.jpg", pngBytes(10))
-	n := f.StampName()
-	if !strings.HasSuffix(n, ".jpg") {
-		t.Fatalf("应保留扩展名: %s", n)
+	n1 := f.StampName()
+	if !strings.HasSuffix(n1, ".jpg") {
+		t.Fatalf("应保留扩展名: %s", n1)
 	}
-	if len(n) != 14+4 { // 20060102150405 + .jpg
-		t.Fatalf("时间戳格式不符: %s", n)
+	// 时间戳(14) + _ + 随机段(8) + .jpg —— 随机段保证同秒上传不互相覆盖
+	if len(n1) != 14+1+8+4 {
+		t.Fatalf("时间戳+随机段格式不符: %s", n1)
+	}
+	// 连续两次生成不重名（同秒调用也不行）
+	if n2 := f.StampName(); n1 == n2 {
+		t.Fatalf("两次生成不应重名: %s", n1)
 	}
 }
 
