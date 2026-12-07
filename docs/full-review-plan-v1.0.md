@@ -333,6 +333,38 @@ context.go(610)/response.go(304)/bind.go(157)/domain.go(294)/resource.go(168)/er
 ### 验证
 临时验证 5 项（C1/C3/C4/R1a 坐实 + C2 证伪）已删；正式回归 +8（domain_test 2、context_offline_test 新建 2、response_content_type_test 新建 3、TestDomainCatchAll 重写锚定 TP 语义）；全量 -race 绿、check.sh 11 项全绿。
 
+## T3 横切基础设施审查记录（2026-12-08，随审随修）
+
+### 审查面
+container(291)/config(425)/event(259)/lang(359)/log(267)/trace(546)/exception(123)。
+
+### 正面结论
+- **container 并发安全（历史竞态事故回归核对）**：slot 级 singleflight（认领与放行同一临界区）、先写缓存再 close(done)、panic 路径 releaseOnce 兜底、实例缓存双查——v0.2.0 竞态史无重演。运行期重绑定与进行中解析的陈旧实例竞态登记 CT1（容器定位启动期装配，补注释不改）
+- **AR5 exception→root 反向依赖**：挂档受控确认，depcheck 白名单含理由条目
+- config ApplyEnv「只覆盖已存在键」防拼错变量创造幽灵配置——设计正确
+- event once CAS 先标记再执行防并发双跑；trace Collector request-scoped 防串数据、非 HTML 不缓冲、XSS 转义全覆盖、LogSQL 默认关（安全默认）
+
+### 坐实并修复（6 项）
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| T-a | P1 | serve panic 恢复 `c.Writer.(*writeTracker)` 断言——被缓冲中间件包裹后必失败，500 页根本不渲染（客户端空 200） | writeTracker 加 Unwrap + writeTrackerOf 沿链穿透查找 |
+| T-a2 | P1 | trace flusher 注册在 next() 之后，下游 panic 时注册行被跳过，缓冲错误页永远写不出去 | 注册改 defer（栈展开执行，内层先展开先注册，FIFO 不变） |
+| T-c | P2 | trace 大 HTML（>2MB）转 passthrough 时 WriteHeader 未透传 → 真机隐式 200 吞掉显式状态码 | 转直通前透传已缓冲状态码 |
+| E1 | P2 | event once 通配监听器触发后按触发名移除（查不到），永久残留 | listener 记录注册名 regName，按注册名移除 |
+| C-B | P2 | config.Bool 缺 float64/int64 分支——JSON 数字布尔双向失真 | 数字按 C 惯例非 0 为真；Float 补 int64 |
+| L1 | P2 | lang.Clone 共享 packs 但各持一把锁 → 跨实例并发读写竞态 | mu 改共享指针，克隆实例 Set 安全 |
+
+### 登记不改（O/待议）
+- CT1：container 运行期重绑定陈旧实例竞态——启动期约定，补注释
+- E2：event 通配与精确监听器分组执行，优先级跨组失效——登记
+- CT2：config.Get 返回内部 map 引用，调用方可无锁改树——登记
+- L2：lang replaceVars ":name" 裸子串替换前缀包含误伤——补注释规避
+- log JSON 重复 kv 覆盖、无旧文件轮转清理——O 登记
+- X1：exception 包零测试 → 已补 render_test.go 6 用例
+
+### 验证
+教训：httptest.ResponseRecorder 允许迟到 WriteHeader 覆盖，状态码类断言必须用 httptest.NewServer 真机验证（T-c 因此两轮才坐实）；responseRecorder 内嵌接口类型，内层 Unwrap 不自动提升，必须显式转发。临时验证已删；正式回归 +10；全量 -race 绿、check.sh 11 项全绿。
+
 ## 四、执行顺序与验证手段
 
 ```
@@ -354,7 +386,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 |---|---|---|---|
 | T1 路由 | ✅ 完成（R0–R7） | 终版分级清单见 §三 T1 汇总：P0×2、P1×7、P2×10、O×4，附修复批次建议（Fix-1/2/3/O） | **Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；**Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；**Fix-2 已落地**（2026-12-08）：Y2（注册期 panic）/Y3（add 去重）/Y7（内核 HEAD→GET 回退 + Allow 补 HEAD + moduleHandler 条件）/A1（别名重注册桶清理）/A2（静态别名尾斜杠）/U1（URL 参数含 / 返回空串）+ F3 内核测试扩至 12 项，check.sh 11 项全绿；**Fix-3 已落地**（2026-12-08）：Y8 剩余面（Name 重名 panic）/A3（参数数不匹配 panic）/A4（根路径别名）/D2（协议相对 Referer 拒绝）/D5（string 位置无关）/G1（routegen 约定布局校验）+ Y1 文档修正（radix 包注释 + coverage-matrix 虚标改 ❌），待议项 F1/F10/TP 反查已补边界注释；check.sh 11 项全绿；剩余 O 批（Y6/F2/U3/F11）随 bench-check 评估 |
 | T2 HTTP 核心 | 未开始 | — | |
-| T3 横切 | 未开始 | — | |
+| T3 横切 | ✅ 完成 | container singleflight 核对通过（历史竞态无重演）；AR5 挂档受控；坐实修复 6 项（panic 兜底被缓冲 writer 击穿 P1×2、trace 大响应状态码、event once 通配、config.Bool 数字、lang.Clone 竞态），exception 零测试已补 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T4 会话缓存 | 未开始 | — | |
 | T5 HTTP 组件 | 未开始 | — | |
 | T6 数据层 | 未开始 | — | 可拆 db/orm 两批 |
