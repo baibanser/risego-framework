@@ -15,6 +15,10 @@
 // 已知取舍：规则串在每次 Check 时解析（不缓存），这是保住 TP 规则写法
 // 直觉的代价。验证不在请求热路径，解析成本可忽略；若单请求验证上百
 // 字段，可改用切片形式 []string{"require", "max:25"}，切片解析更便宜。
+//
+// 除上面的轨道 A（TP 风格规则字符串）外，本包还提供轨道 B：结构体 tag
+// 绑定（validate.Struct / StructAll / FromStruct），规则语法完全复用
+// 轨道 A，详见 struct.go。
 package validate
 
 import (
@@ -35,6 +39,10 @@ type Validator struct {
 	messages map[string]string
 	labels   map[string]string
 	scenes   map[string][]string
+
+	// order 是校验字段的顺序。轨道 A（Rules map）为 nil，回落到键排序；
+	// 轨道 B（结构体 tag）按结构体字段声明顺序，错误顺序更符合直觉。
+	order []string
 
 	// db 用于 unique 规则；未注入时该规则会明确报错。
 	db db.Conn
@@ -268,6 +276,11 @@ func (v *Validator) fields(scene ...string) ([]string, error) {
 			return fields, nil
 		}
 		return nil, fmt.Errorf("validate: 场景 %q 未注册（Scene() 未定义该场景）", scene[0])
+	}
+
+	// 轨道 B：按结构体字段声明顺序校验
+	if len(v.order) > 0 {
+		return v.order, nil
 	}
 
 	out := make([]string, 0, len(v.rules))
