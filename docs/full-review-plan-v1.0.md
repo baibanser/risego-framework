@@ -1,0 +1,337 @@
+# RiseGo 框架全量审查规划 v1.0
+
+> 状态：基线已确立（2026-12-08）
+> 用途：跨会话审查执行基线。每完成一条轨道，在 §五 进度表登记状态与产出链接。
+> 约束：审查阶段**只读不改**；验证疑点用临时测试文件（仓库外或明确标注），审完即删；修复经用户确认优先级后另开批次。
+
+## 一、总原则
+
+- **七维透镜**（每个模块统一过一遍）：
+  1. 功能正确性
+  2. 完善度 / 能力缺口
+  3. TP 5.1 兼容对照（随查 `../tp5/` 源码）
+  4. 性能（热路径分配，对照 `scripts/bench-check.sh` 基线）
+  5. 安全（注入、XSS、路径拼接、权限属性）
+  6. 并发（`-race`、pooled Context 跨请求污染、历史竞态事故回归）
+  7. 文档 / 注释与实现一致性
+- **问题分级**：
+  - P0 缺陷（错行为 / 数据风险）
+  - P1 应修
+  - P2 待议（涉及取舍，交用户裁决）
+  - O 优化项
+- **利用存量情报**：工程档案 `project-engineering-file.md` §6/§7（AR5/AR6/X2/X3）、`risego-plan-v1.0.md` §21 ADR 全集、`coverage-matrix.md` 作为审查输入，避免重复发现。
+
+## 二、审查范围盘点（2026-12-08 实测）
+
+根包 12 个非测试文件 ~7,500 行；20 个子包 ~18,000 行（不含测试）；合计约 25,000 行非测试 Go 代码。
+
+| 轨道 | 模块 | 规模（非测试） |
+|---|---|---|
+| T1 路由 | internal/radix + app.go 路由段 + group.go + url.go + dispatch.go + internal/routegen | ~1,600 |
+| T2 HTTP 核心 | context.go + response.go + bind.go + domain.go + resource.go + errors.go + app.go 入口段 | ~1,600 |
+| T3 横切 | config + container + event + lang + log + trace + exception | ~2,270 |
+| T4 会话缓存 | session + cache（含 flash） | ~1,700 |
+| T5 HTTP 组件 | http/binding + cookie + csrf + upload + reqcache + pprof + internal/token | ~1,335 |
+| T6 数据层 | db + orm + paginate | ~8,390 |
+| T7 视图模板 | view/thinktpl | ~3,050 |
+| T8 校验 | validate | ~1,300 |
+| T9 工具链 | console + cmd/rise + scaffold + tools/* + scripts | ~2,300 |
+| T10 收口 | examples + 文档一致性 + 测试覆盖对照 | — |
+
+## 三、轨道详情与重点
+
+### T1 路由子系统
+
+范围：`internal/radix/tree.go`(157)、app.go 注册/入口/Route/Alias/URL 段、`group.go`(94)、`url.go`(415)、`dispatch.go`(246)、`internal/routegen`(529)、alias 机制（~140 行）。
+
+预扫疑点（R0 已建，待逐个验证）：
+
+| # | 疑点 | 初步判断 |
+|---|---|---|
+| Y1 | `radix/tree.go` 包注释承诺「M2 压缩前缀树 + 正则约束 + 可选变量 [:name]」，实际仍是段切分树，三者均未实现 | 文档漂移或承诺未兑现，对照 coverage-matrix |
+| Y2 | 同位置参数段重名：`/user/:id` 与 `/user/:uid` 后注册者静默失效（`cur.param==nil` 才记 key） | 疑似 bug |
+| Y3 | 重复注册静默覆盖：`tree.Add` 覆盖 handler 但 `a.routes` 仍追加 → `Routes()` 幻影路由、`URL(name)` 命中歧义 | 疑似 bug |
+| Y4 | 空路径段：`nextSeg` 空 seg 被当作路径结束 → `//user`、`/user//list` 匹配异常，`//` 可能命中根路由 | 疑似 bug |
+| Y5 | Group 嵌套 slice 别名：`child.mw` 与父 `g.mw` 共享底层数组，父子交替 Use 时后续注册路由可能拿到被覆盖的中间件 | 疑似 bug，需构造用例 |
+| Y6 | `wrapHandler` 每请求每中间件分配一次 `next` 闭包 | 热路径分配，优化项（对照 bench 基线） |
+| Y7 | HEAD 请求是否自动回退 GET handler 待核实 | 待查 |
+| Y8 | 无注册期冲突检测/报错机制 | 设计缺失 |
+
+批次：R1 匹配内核（Y2/Y3/Y4）→ R2 注册与分组（Y3/Y5/Y6/Y8）→ R3 请求入口（Y7、405 Allow、Miss）→ R4 Alias 机制 → R5 URL 生成（对照 tp5 `url()`）→ R6 跳转页与 routegen（safeJumpURL 复核）→ R7 文档一致性与覆盖收口（Y1）。
+
+#### R1 审查记录（2026-12-08 完成）
+
+验证方式：临时测试（内核级 + 端到端 httptest），已验证已删，仓库恢复干净。
+
+**疑点裁决**：
+
+| # | 裁决 | 证据 |
+|---|---|---|
+| Y2 | ✅ 坐实（P1） | `/user/:id` 后注册 `/user/:uid`，`cur.param` 已存在导致 paramKey 不更新，请求 vars 永远是 `{id:...}`，第二个参数名静默丢失 |
+| Y3 | ✅ 坐实（P1） | 内核 `tree.Add` 静默覆盖（void 签名无检测）；App 层 `a.routes` 照常追加 → `Routes()` 对 1 条路径返回 2 条幻影记录，`URL("dup")`/`URL("dup2")` 均反查成功 |
+| Y4 | ✅ 坐实（**P0**） | `normalizeRequestPath` 不清洗空段，`nextSeg` 空 seg 被当作路径结束。端到端实测：`GET //user` → 200 返回 `/` 的内容；`GET /user//list` → 200 **错路由**返回 `/user` 的内容；`Allowed("//user")` 返回 `[GET]` → 405 误判。错路由执行的是目标路由自身的完整中间件链，无鉴权绕过，但属明确错误行为 + reqcache 场景有污染隐患 |
+
+**R1 附加发现**：
+
+- F1（P2）：`Allowed` 只按精确路径回溯，不考虑参数段替代路径 → Allow 头可能不完整（如 `GET /user/list` + `POST /user/:id` 下，`PUT /user/list` 的 405 Allow 只含 GET）
+- F2（O）：尾斜杠 `/user/` 容忍匹配 `/user`——行为合理但无测试锚定、无文档说明，属未定义行为
+- F3（P1）：`internal/radix` 包**零测试文件**，内核完全靠 root 包 route_test 间接覆盖；Y2/Y4 这类内核缺陷正是因此漏网
+- F4（并入 Y1，R7 处理）：包注释承诺的压缩树/正则约束/可选变量均未实现
+- F5（观察）：walk 回溯时 vars 恢复逻辑（prev/had）实现正确；Match 无参数路径零分配达成
+- F6（R3 待查联动）：空段路径 `//common/x` 会绕过 `deniedByFirstSegment` 的首段判定（first 取到空串），虽然最终错路由到 `/` 不会触达 common 路由，但 deny 判定与匹配语义需在修复时统一考虑
+
+#### R2 审查记录（2026-12-08 完成）
+
+范围：app.go 注册段（New/Use/Get…/add/Miss/Route/Name）+ group.go 全量。验证方式同 R1（临时测试已删）。
+
+**疑点裁决**：
+
+| # | 裁决 | 证据 |
+|---|---|---|
+| Y5 | ✅ 坐实（**P0**） | Group 嵌套时 `child.mw` 与父 `g.mw` 共享底层数组。实测触发链：顺序三次 `Use`（len3 cap4 富余）→ `child.Use(D)` 写共享 idx3 → 父 `Use(E)` 覆盖 idx3 → 之后注册的子路由中间件链变 `[A B C E]`，**D 静默丢失**。最坏情形：child.Use(Auth) 被父后续 Use 顶掉 → 子路由裸奔无鉴权。对照场景：变参单次 Use（cap==len）不触发 |
+| Y6 | ✅ 坐实（O 优化项） | AllocsPerRun 实测：每中间件每请求稳定 +3 次分配（next 闭包 + 捕获变量），3 个中间件 30 allocs/req、6 个 39（基线 21）。热路径分配，对照 bench-check 基线评估是否值得优化 |
+| Y8 | ✅ 坐实（P2） | 两层证据：① `App.add` 无重复注册检测（R1 已证内核静默覆盖）② `Route.Name` 重复命名时 `names[name]=idx` 后者静默覆盖前者，`URL()` 反查无告警 |
+
+**R2 附加发现**：
+
+- F7（P2）：`Alias` 有成环 panic 检测（正面），但 `Name` 冲突、路由冲突、参数段冲突三类注册期冲突均无检测——建议统一在注册期 fail-fast
+- F8（正面）：注册期/运行期边界在注释中明确声明（Use/Get/Alias/Miss 仅限 Serve 前），并发模型有意不加锁，自洽
+- F9（正面）：Group 前缀无斜杠/带尾斜杠、嵌套前缀拼接均正确（app.add 兜底补 `/`）
+
+#### R3 审查记录（2026-12-08 完成）
+
+范围：ServeHTTP 入口段、serve()、invoke、methodNotAllowed、Miss、normalizeRequestPath/deniedByFirstSegment 联动。验证方式同前（临时测试已删）。
+
+**疑点裁决**：
+
+| # | 裁决 | 证据 |
+|---|---|---|
+| Y7 | ✅ 坐实（P1） | HEAD 全线失效且两处表现不一致：① 显式 GET 路由 `HEAD /user` → 405（HTTP 语义应 200）② 多模块解析路径 `HEAD /index/user/read` → 404——moduleHandler 第 371 行把 HEAD 排除在 GET 兜底之外（`method != http.MethodHead`），注释写的「HEAD 兼容」实际效果相反，HEAD 既无显式回退也无模块兜底 |
+| Miss | ✅ 正常 | Miss 兜底正确触发，Abort 状态码与自定义消息均生效 |
+| F6 | ✅ 坐实（并入 Y4 修复面） | 默认配置（multiModule 开、deny ["common"]）实测：`/common/secret` → 404 deny 生效；`//common/secret` → 200 **命中根路由**（deny 判定取到空段）。未触达 SECRET 路由，无严重升级，但 deny 语义与匹配语义不一致是 Y4 的另一表现，修复时统一处理 |
+
+**R3 附加发现**：
+
+- F10（P2）：405 响应恒为 JSON（`methodNotAllowed`），浏览器请求（Accept: text/html）也拿 JSON——TP 行为是错误页，涉及 Negotiate 一致性，待议
+- F11（O）：HEAD 405 时框架仍写 45 字节 body（真机 net/http 会丢弃，无功能影响，浪费写出）
+- F12（正面）：serve() 的 panic 兜底/flusher defer 次序/writeTracker 防重渲染/commitSession 先于写出的顺序全部正确；ErrResponseWritten 中断路径闭环
+- F13（Y6 优化路径落地建议）：`invoke` 的全局中间件链每请求只分配 1 个闭包（idx 递进复用 next），而 group 的 wrapHandler 每中间件 1 个——Y6 修复可直接把 group 链统一到 invoke 式循环，每请求省 N-1 次分配
+
+#### R4 审查记录（2026-12-08 完成）
+
+范围：Alias/resolveAlias/matchAlias/compileAlias/normalizeAliasPath/splitAliasSegs + alias_test.go 覆盖面。验证方式同前（临时测试已删）。
+
+**坐实问题**（alias_test 现有 6 个用例覆盖链式/顺序/成环，以下均为测试空白区）：
+
+| # | 级别 | 问题 | 证据 |
+|---|---|---|---|
+| A1 | P1 | **参数化别名重注册残留**：`a.alias` map 覆盖了，但 `aliasBySegs` 桶里旧 compiledAlias 不清理且注册序在前 → 重注册后请求仍走旧目标 | Alias("/a/:id","/posts/:id") 后改指 "/other/:id"，GET /a/5 仍返回 post:5 |
+| A2 | P1 | **尾斜杠绕过静态别名**：请求 "/articles/" 的精确 map 查找 miss，段切分后桶内无 len1 静态别名 → 别名失效 404；无斜杠 "/articles" 正常 200 | 同一路由 /articles 与 /articles/ 行为分叉 |
+| A3 | P2 | **别名与目标参数数不匹配静默出错**：alias 两参数 target 一参数 → 多余捕获静默丢弃（返回 b:1）；alias 一参数 target 两参数 → 字面记号 ":z" 残留进路由层当参数值（返回 c:1::z） | 均无注册期校验 |
+| A4 | P2 | **根路径别名失效**：normalizeAliasPath("/") → ""，精确匹配键 "" 永不命中请求 "/" | Alias("/","/posts") 后 GET / 仍 404 |
+| A5 | 观察 | **空段在别名层被折叠**：splitAliasSegs Trim 掉全部斜杠 → "//a/5" 宽容命中别名 "/a/:id" 返回 200；同路径在路由层是 Y4 错路由/404——两层语义不一致，Y4 修复时统一裁决 | — |
+| A6 | P2 | **同桶参数别名冲突首者静默获胜**（Y2 家族）：/x/:id 与 /x/:uid 同段数桶按注册序，后者永不生效，无检测 | — |
+
+**正面**：成环 panic 检测正确；链式解析有运行期兜底上界；静态别名优先于参数别名（精确 map 快路径）；别名解析在 deny 判定之前——顺序合理；P2 红线（请求期零切分）落实到位。
+
+#### R5 审查记录（2026-12-08 完成）
+
+范围：url.go 全量（stripSuffix/parseModulePath/splitPath/sanitizeSegment/moduleRoutePath/urlPolicy）+ App.URL() 命名路由反查 + url_test.go 覆盖面对照 tp5 `url()` 助手行为。
+
+**坐实问题**：
+
+| # | 级别 | 问题 | 证据 |
+|---|---|---|---|
+| U1 | P1 | **URL() 生成与路由匹配往返断裂**：参数值经 `url.PathEscape` 含斜杠时生成 `/file/a%2Fb`，但请求侧 `r.URL.Path` 已解码为 `/file/a/b` 按两段匹配 → 404。框架自己生成的地址自己路由不到 | 实测 URL(file.show, "a/b") 回访 404 |
+| U2 | P2 | 同名参数段重复（/x/:id/:id）注册期无检测，反查静默返回空串（Y8 家族） | — |
+| U3 | O | 非标量参数值进查询串产出 Go 语法垃圾（`ids=[1 2]` → `ids=%5B1+2%5D`），无告警 | — |
+
+**观察与正面**：
+
+- U5 实测往返 OK：空格/中文/百分号转义正确；`&` 不被 PathEscape 转义但路径段内无歧义，无害
+- 命名根路由反查正确（"/"）
+- stripSuffix 三态语义、`/a.b/c` 中间点防误判、参数值含点（report.pdf.html）均有测试锚定
+- 多模块解析覆盖优秀：三态后缀、deny、消毒（`..`/null 字节/标签）、默认组合、url_convert 双态、真实方法优先回归（P4）共 17 个用例
+- TP 兼容差异（待议 P2）：TP 的 `url('user/read')` 模块寻址式反查未提供（本框架 URL() 仅支持命名路由）——迁移影响面在 R6 routegen 与 T10 migration-guide 对照时统一评估
+
+#### R6 审查记录（2026-12-08 完成）
+
+范围：dispatch.go 跳转页（success/error/result、safeJumpURL、dispatch 模板）+ internal/routegen（Scan/Generate/Write）+ dispatch_test.go 覆盖面。验证方式同前（临时测试已删）。
+
+**坐实问题**：
+
+| # | 级别 | 问题 | 证据 |
+|---|---|---|---|
+| D2 | P2 | **协议相对 Referer 放行跳外域**：safeJumpURL 只拦 scheme，`//evil.example.com` 的 Scheme=="" 被当相对地址放行 → 成功跳转（url 空时回退 Referer）可被引到任意外域。代码注释只考虑了「不执行脚本」，漏了「跨域导航」这个钓鱼向量 | 实测 AJAX 返回 `"url":"//evil.example.com/phish"`。修复建议：Scheme=="" 且以 `//` 开头按跨域处理 |
+| D5 | P2 | `Success("ok", 2, "/user")` 参数序笔误：string 非 i==0 静默丢失 → url 为空回退 Referer。TP 固定签名迁移常见笔误，无告警 | 实测 url 为 "" |
+| G1 | P2 | **routegen 非约定布局产出断链 import**：控制器直置 `app/controller/` 时 pkgPath 算成 `demo/app/app/controller`（双 app）且 module 误判 "controller"——生成代码编译失败但报错不指向根因 | 实测 Scan 输出。建议：非 `app/<module>/controller/` 布局直接报清晰错误 |
+
+**安全复核通过**：msg 经 html/template 上下文转义（`<img onerror>` 实测不透出）；`javascript:` Referer 在 JSON 与页面双分支均被拦（有既有测试锚定）；URLJS 经 json.Marshal 防 U+2028 断行；wait 负数钳 0。
+
+**routegen 观察**：
+
+- 生成路由一律 `Any`（TP 语义，注释明确）→ 与 Y7 修复无冲突（Any 天然支持 HEAD），但 OPTIONS 会落到业务 action 而非 204+Allow（与 F10 同族，待议）
+- 生成名与手写路由名冲突仍走 names map 静默覆盖（Y8 家族）
+- 正面：rise:ignore 标注、构造函数发现、format.Source 保证可编译、DO NOT EDIT 头、多模块 import 别名防冲突——工具链质量整体扎实
+- dispatch_test 覆盖 JSON/HTML/error/URL 转义/script Referer 五类主路径，D2/D5 为空白区
+
+#### R7 审查记录（2026-12-08 完成，T1 关闭）
+
+**Y1 裁决**：三项承诺全部未兑现——压缩树未做（仍是段切分树）、正则约束无（参数吞任意段，实测 `/user/not-a-number` 命中）、可选变量 `[:name]` **完全不可用**（注册成字面静态段，仅字面 URL `/user/[:id]/posts` 命中，TP 语义请求 404）。连带发现 **coverage-matrix.md 第 213 行虚标**：「变量规则 `:name` / `[:name]` ✅」——`[:name]` 实为死配置。radix 包注释属于内部承诺漂移（P2），coverage-matrix 虚标属用户可见的错误能力声明（P1，必须修正）。
+
+---
+
+## T1 路由子系统全轨汇总（终版分级清单）
+
+### P0（2 项）
+
+| # | 问题 | 修复方向 |
+|---|---|---|
+| Y4 | 空段错路由：`//user` 命中 `/`、`/user//list` 执行 `/user` handler；`Allowed` 405 误判；`//common/x` 绕过 deny 首段判定 | `nextSeg` 空 seg 视为不匹配（不提前终止）；修复时统一裁决 F2 尾斜杠、A5 别名层折叠、F6 deny 联动 |
+| Y5 | Group 嵌套中间件静默覆盖：父 slice 有富余容量时 child.Use 后父 Use 顶掉 child 的中间件，最坏情形子路由鉴权裸奔 | `Group.Group` 构造时 `append([]Middleware(nil), g.mw...)` 值拷贝 |
+
+### P1（7 项）
+
+| # | 问题 | 修复方向 |
+|---|---|---|
+| Y2 | 同位置参数段重名后注册者静默失效 | 注册期 paramKey 冲突 panic（fail-fast） |
+| Y3 | 重复注册静默覆盖 + `Routes()` 幻影记录 + URL 反查双命中 | `App.add` 检测同路径同方法重复，报错或覆盖 routes 记录 |
+| Y7 | HEAD 全线失效：显式路由 405、模块路径 404（moduleHandler 注释与实现相反） | Match 层 HEAD→GET 回退 + serve 剥响应体；顺带修 F11 |
+| A1 | 参数化别名重注册：map 覆盖但 aliasBySegs 桶残留，旧目标继续生效 | 重注册时按 alias 串清理桶内旧条目 |
+| A2 | 尾斜杠绕过静态别名（/articles 200、/articles/ 404） | resolveAlias 前做路径归一（与 Y4 修复统一） |
+| U1 | URL() 生成含 `%2F` 的地址回访 404，生成与匹配契约断裂 | 生成侧对含斜杠参数改查询串或分段转义；匹配侧不动 |
+| F3 | internal/radix 包零测试文件，内核缺陷漏网主因 | 补内核级测试（可携带 R1–R7 已验证用例） |
+
+### P2（10 项）
+
+Y8 注册期冲突无检测全家桶（路由重复/Name 覆盖/A6 同桶别名/U2 同名参数/G1 手写冲突——建议统一 fail-fast）；F1 Allow 头不含参数段替代路径；A3 别名参数数不匹配静默出错；A4 根路径别名死配置；D2 协议相对 Referer 跳外域；D5 Success 参数序笔误静默丢 url；G1 routegen 非约定布局双 app 断链 import；F10 405 恒 JSON；coverage-matrix `[:name]` 虚标（本批新增）；TP `url('user/read')` 寻址式反查缺失（迁移评估）。
+
+### O（4 项）
+
+Y6/F13 group 链闭包分配统一到 invoke 式（每请求省 N-1 分配）；F2 尾斜杠容忍语义测试锚定；U3 非标量查询值；F11 HEAD 响应写废 body。
+
+### 建议修复批次（待用户裁决后执行）
+
+1. **Fix-1（P0）**：Y4 + Y5，一次修复一次验证，附带空段语义统一设计说明
+2. **Fix-2（P1）**：Y2/Y3/Y7/A1/A2/U1 + F3 补测试
+3. **Fix-3（P2 打包）**：Y8 fail-fast 统一、A3/A4/D2/D5/G1、coverage-matrix 修正 + radix 注释重写
+4. **O 批**：随 bench-check 基线一起评估
+
+### 正面清单（审查确认无需动的）
+
+invoke 全局链单闭包设计、serve() panic/flusher/writeTracker 生命周期、Alias 成环检测、静态别名优先级、url_test 17 用例覆盖、sanitizeSegment 消毒、routegen 工具链主体、deny_module_list 主路径、伪静态三态语义。
+
+### T2 HTTP 核心（pooled Context 为全框架最高风险点）
+
+范围：`context.go`(610)、`response.go`(304)、`bind.go`(157)、`domain.go`(294)、`resource.go`(168)、`errors.go`(64)、app.go 入口段（ServeHTTP/serve/invoke）。
+
+- **Context 复用池 reset 完整性**：全字段逐一核对 reset 清单；ADR-NEW-2（OnResponseFlush 正式化 + trace/reqcache 迁移）后是否仍有跨请求残留。v0.2.0 container 竞态史同类风险。
+- OnResponseFlush 契约对照 `flusher_test.go`（FIFO / 错误透传 / 不跨请求残留）。
+- Response.Content / ModTime 流式下载（`4d50037` 刚落地）回归审查：Seek 升级 ServeContent、Closer 关闭责任。
+- errors.go ↔ exception 错误流转链；ErrorRenderer 注入点。
+
+### T3 横切基础设施
+
+范围：`config`(425)、`container`(291)、`event`(259)、`lang`(359)、`log`(267)、`trace`(546)、`exception`(123)。
+
+- container 并发安全专项（历史竞态随 v0.2.0 发布的事故回归）。
+- AR5 exception→root 反向依赖现状评估（depcheck 白名单条目理由复核）。
+- trace 与 OnResponseFlush 钩子交互；event Bus 同步/异步语义与 panic 隔离。
+
+### T4 会话与缓存
+
+范围：`session`(836)、`cache`(863)、flash。
+
+- AR6 双 go-redis：`session/store.go:140` vs `cache/redis.go:37` 各自 NewClient，评估共享工厂方案的触发条件是否已到。
+- memory store 并发（`memory_race_test.go` 覆盖面核对）；session 固定/过期/滚动续期语义。
+- cache tag 失效一致性；codec 边界（大对象、类型往返）。
+
+### T5 HTTP 组件层
+
+范围：`http/binding`(256)、`http/cookie`(209)、`http/csrf`(127)、`http/upload`(433)、`http/reqcache`(207)、`http/pprof`(60)、`internal/token`(43)。
+
+- csrf 与 internal/token 双实现关系；token 一次性语义与并发。
+- upload 大小/类型限制、文件名路径拼接（穿越面）、MIME 嗅探。
+- cookie 安全属性（Secure/SameSite/签名/Httponly 默认值）；reqcache 回放与响应钩子交互（工程档案已记「缓存回放挂 ResponseFlusher 钩子」教训点）。
+
+### T6 数据层（最大子系统，可拆 db / orm 两批）
+
+范围：`db`(3768)、`orm`(4418)、`paginate`(202)。
+
+- ADR-NEW-1 PG-only 落实完整性（grammar/mysql 实验性标注、README/migration-guide 同步）。
+- ADR-05 修订 2：`orm/accessor.go`、`orm/scope.go` 反射路径——元数据表构建时序、map 查找并发安全、reflect.Call 错误面；ToMap 热路径 bench 门禁对照。
+- 事务边界：StartTrans 嵌套 / 回滚 / 连接归还；pgx.Conn 生命周期与池化缺失评估。
+- cursor 分页边界（`97c8934` 刚交付）；replace 插入（`8d78762`）；where 拼接注入面；conflict/upsert 方言一致性。
+- X2（mock 之外真实库执行测试缺口）现状评估。
+- 自检红线：查询过滤是否下推 SQL，杜绝全表捞出后应用层过滤。
+
+### T7 视图模板
+
+范围：`view/thinktpl`(3051)。
+
+- D1=B 两阶段模板架构落实核对；自定义标签库（`6267cf0`）扩展点与冲突。
+- 模板缓存与热更新语义；编译期/运行期错误呈现。
+- 转义上下文覆盖（HTML/JS/CSS/URL）与 XSS 面。
+
+### T8 校验
+
+范围：`validate`(1305) + lang 联动。
+
+- 规则串每请求解析的「接受税」（已注释接受，评估重开代价 vs 收益）。
+- unique 规则与 DB 的检查-写入竞态；rules 扩展点 API 一致性；token 规则与 internal/token 对齐。
+
+### T9 工程化工具链
+
+范围：`console`(471)、`cmd/rise`(648)、`scaffold`(346) + skeleton、`tools/depcheck`(124)、`docapi`(271)、`doccheck`(206)、`scripts/`（bench-check.sh / check.sh）。
+
+- scaffold 生成的 skeleton 与当前 API 同步性（生成代码必须可直接编译运行）。
+- doccheck 弃用标记门禁规则正确性（Deprecated 格式解析、漏报/误报）。
+- bench-check 阈值逻辑与 bash 3.2 兼容路径复核；depcheck 白名单条目逐一核对理由。
+
+### T10 全局收口
+
+- `examples/`（basic / blog / shop）三例启动冒烟 + 与当前 API 一致性。
+- 文档矛盾扫描：README / migration-guide / compatibility-policy / coverage-matrix 相互对照（含 Y1 radix 包注释）。
+- 测试覆盖对照 coverage-matrix，产出缺口清单。
+- 工程档案 §6.2 遗留（X2/X3）与 §7 待办逐项清点确认。
+
+## 四、执行顺序与验证手段
+
+```
+T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
+```
+
+验证手段：
+
+1. `go vet` + `go test -race ./...` 全量基线（审查开始时先确认绿）
+2. 各模块针对性临时测试（疑点验证）
+3. `./scripts/bench-check.sh` 对照性能疑点
+4. `examples` 三例启动冒烟
+5. `go run ./tools/depcheck` / `doccheck` 门禁自检
+6. `tp5/` 源码随查对照（涉及兼容性行为时）
+
+## 五、进度表（每轨完成后登记）
+
+| 轨道 | 状态 | 产出 | 备注 |
+|---|---|---|---|
+| T1 路由 | ✅ 完成（R0–R7） | 终版分级清单见 §三 T1 汇总：P0×2、P1×7、P2×10、O×4，附修复批次建议（Fix-1/2/3/O） | **Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；剩余 Fix-2（P1）待批 |
+| T2 HTTP 核心 | 未开始 | — | |
+| T3 横切 | 未开始 | — | |
+| T4 会话缓存 | 未开始 | — | |
+| T5 HTTP 组件 | 未开始 | — | |
+| T6 数据层 | 未开始 | — | 可拆 db/orm 两批 |
+| T7 视图模板 | 未开始 | — | |
+| T8 校验 | 未开始 | — | |
+| T9 工具链 | 未开始 | — | |
+| T10 收口 | 未开始 | — | |
+
+## 六、最终产出
+
+一份全量审查报告：
+
+1. 按轨道组织的 P0/P1/P2/O 问题清单（含复现方式与建议修复方向）
+2. TP 5.1 兼容性差异总表
+3. 测试缺口清单
+4. 优化项排序建议（供用户裁决修复优先级）
+
+修复阶段另开批次，不与本审查混做。
