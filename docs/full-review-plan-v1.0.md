@@ -306,9 +306,35 @@ invoke 全局链单闭包设计、serve() panic/flusher/writeTracker 生命周�
 
 **回归测试**：+3（[]any 三态、uint/boolean、场景 fail-fast）。check.sh 11 项全绿。
 
-### T9 工程化工具链
+### T9 工程化工具链（2026-12-08 完成）
 
-范围：`console`(471)、`cmd/rise`(648)、`scaffold`(346) + skeleton、`tools/depcheck`(124)、`docapi`(271)、`doccheck`(206)、`scripts/`（bench-check.sh / check.sh）。
+范围：`console`(499)、`cmd/rise`(648)、`scaffold`(346) + skeleton、`tools/depcheck`(124)、`docapi`(271)、`doccheck`(206)、`scripts/`（bench-check.sh / check.sh）。
+
+**坐实并修复（随审随修 1 项：P3×1）**
+
+- **SK-1 (P3)**：skeleton/view/.DS_Store 被 `all:skeleton` 打进 embed——`rise new` 把 macOS Finder 垃圾文件写进每个新项目。修复：删除文件 + Create 兜底过滤 .DS_Store/Thumbs.db/desktop.ini（防 Finder 再生成后复发）+ 回归测试断言生成树无垃圾文件。
+
+**核对通过（工具链质量高）**
+
+- **skeleton 与当前 API 同步性**：check.sh 的 scaffold 冒烟测试（new → go mod tidy → build → route:gen → build → make:controller → build）覆盖了基线要求的「生成代码可直接编译运行」；go 1.27 与 CI/框架一致；route/web.go 手写的 4 条路由全部对应 `rise:ignore` 标记的控制器方法，与 route:gen 无重复注册冲突
+- **doccheck 弃用门禁正确性**：规范标记检测区分大小写与单空格前缀（与 godoc 工具链行为一致）；代码块内（tab 缩进）的 "Deprecated: " 不被认作标记——判违规正确（godoc 同样不认）；中文「弃用」提示判违规符合设计意图
+- **docapi 零误报设计**：只认反引号内大写开头、len≥3、非用户约定方法（TableName/GetXxxAttr/Xxx 占位）；表格切分处理 `\|` 转义；解析失败不阻塞（语法错误归 go build）
+- **depcheck 双规则**：根包 fan-in 封闭白名单（含准入理由注释）、db 层零本模块依赖
+- **console**：fail-fast 参数解析（未知选项/组合短选项拒绝——拼错 --limt 立刻发现）、`--` 后全位置参数、`cmd --help` 检测尊重 `--`、Add 空 Name/nil Run panic
+- **bench-check.sh**：min 取值降噪、macOS bash 3.2 兼容（不用关联数组）、基线缺失与新增基准双向检查、--update 附机器信息头
+- **check.sh**：每步真实退出码（防管道吞错）、与 ci.yml 一一对应、scaffold 冒烟全链路
+
+**登记不改（O）**
+
+- doccheck 同目录多包时第一个 clean 包即 return nil 跳过后续包——Go 工具链不允许目录双包（构建报错），实际不可达
+- cmd/rise cmdMakeController 与 writeScaffold 逻辑重复——有意保留（需要额外打印 RouteSnippet 与 import 提示）
+- scaffold.Camel 数字开头输入（"2fa"）生成非法 Go 标识符——边缘，生成后 go build 立刻暴露
+- check.sh race 与 test 两步重复跑测试——与 ci.yml 步骤一一对应的惯例保留
+- parseNewArgs 的 `-f` 在 new 子命令是 --framework、在 db:inspect 是 --force——子命令语境各自明确，usage 只列长选项
+
+**回归测试**：+1（垃圾文件过滤）。check.sh 11 项全绿。
+
+### T9 工程化工具链
 
 - scaffold 生成的 skeleton 与当前 API 同步性（生成代码必须可直接编译运行）。
 - doccheck 弃用标记门禁规则正确性（Deprecated 格式解析、漏报/误报）。
@@ -554,7 +580,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 | T6 数据层 | ✅ 完成 | R1（db 包 + pgx 驱动）：注入面防线核对通过；坐实修复 4 项（**DoUpdateWhere op 裸拼可注入 P1**、OnConflict 列重复、事务内 SQL 漏观测、缺表名报错难懂）。R2（orm + paginate）：模型事件/脏检查/关联预载/聚合注入面核对通过；坐实修复 4 项（**聚合方法绕过 prepareQuery——SetInc 全表 UPDATE P1**、paginate href 注入 P2、cast bool panic P2、ToMap 丢关联 P2），见 §三 T6 | R1+R2 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T7 视图模板 | ✅ 完成 | 架构核对通过（编译成 html/template 复用其转义、fail-fast 编译期报错、标签库注册期冲突检查、loadNamed 防路径穿越、extend 循环继承阻断）；坐实修复 2 项（volist 变量 offset/length 裸表达式渲染必炸、empty 不支持变量），见 §三 T7 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T8 校验 | ✅ 完成 | fail-fast 贯彻、token 常量时间对齐、CheckAll 配置错误冒泡核对通过；坐实修复 3 项（**[]any 规则静默吞 P2、uint 系判负 + boolean 语义破坏 P2**、场景拼错静默全字段 P3），见 §三 T8 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
-| T9 工具链 | 未开始 | — | |
+| T9 工具链 | ✅ 完成 | scaffold 冒烟（API 同步性）、doccheck 弃用门禁、docapi 零误报、depcheck 双规则、console fail-fast、bench-check 双向检查全部核对通过；坐实修复 1 项（.DS_Store 进 embed P3），见 §三 T9 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T10 收口 | 未开始 | — | |
 
 ## 六、最终产出

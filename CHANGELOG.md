@@ -162,6 +162,13 @@
 - **场景名拼错静默回落全字段（P3）**：Check(data, "creat") 场景未
   注册时静默校验全部字段，本不该参与的字段混进来。现显式报错
   （行为变更）。
+
+### T9 工具链审查修复
+
+- **skeleton 的 .DS_Store 进 embed（P3）**：`all:skeleton` 把
+  macOS Finder 垃圾文件打进二进制，`rise new` 会写入每个新项目。
+  现删除该文件，并在 Create 里兜底过滤 .DS_Store/Thumbs.db/
+  desktop.ini（防 Finder 再生成后复发）。
 - **ToMap 丢弃已预载关联（P2）**：With("posts") 预载后 ToMap 输出
   不含 posts，与 TP 的 toArray 语义不一致。现输出已预载关联（键为
   关联名），子模型递归 ToMap，受 hidden/visible 约束。
