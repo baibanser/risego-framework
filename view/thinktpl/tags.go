@@ -158,20 +158,27 @@ func (c *Compiler) tagVolist(attrs map[string]string) {
 	// offset / length 编译成切片：html/template 的 range 只认可迭代值，
 	// 没有 skip/take，所以在进入 range 之前先裁剪。
 	// slice 的第三参数越界会 panic，交给 funcs.go 里的 slice 函数做 clamp。
+	// 变量参数必须包进括号：裸 `get . "o"` 里的 get 会被当成零参函数，
+	// 编译能通过但渲染必然失败，报错还难懂。
 	switch {
 	case hasOffset && hasLength:
 		src = fmt.Sprintf("slice %s %s (add %s %s)",
-			src, c.numberExpr(offset), c.numberExpr(offset), c.numberExpr(length))
+			src, c.argExprExpr(offset), c.argExprExpr(offset), c.argExprExpr(length))
 	case hasLength:
-		src = fmt.Sprintf("slice %s 0 %s", src, c.numberExpr(length))
+		src = fmt.Sprintf("slice %s 0 %s", src, c.argExprExpr(length))
 	case hasOffset:
-		src = fmt.Sprintf("slice %s %s (len %s)", src, c.numberExpr(offset), src)
+		src = fmt.Sprintf("slice %s %s (len %s)", src, c.argExprExpr(offset), src)
 	}
 
-	// empty：先判空，再进循环
+	// empty：先判空，再进循环。
+	// TP 支持 empty="$msg"（变量）与 empty="暂无数据"（字面量）。
 	if emptyText != "" {
 		c.emit("{{if is_empty " + wrapExpr(src) + "}}")
-		c.emit(emptyText)
+		if strings.HasPrefix(strings.TrimSpace(emptyText), "$") {
+			c.emit("{{" + c.valueExpr(strings.TrimSpace(emptyText)[1:]) + "}}")
+		} else {
+			c.emit(emptyText)
+		}
 		c.emit("{{else}}")
 	}
 
@@ -226,6 +233,13 @@ func (c *Compiler) numberExpr(raw string) string {
 		return c.valueExpr(raw)
 	}
 	return raw
+}
+
+// argExprExpr 在 numberExpr 之上补参数级包装：
+// 变量表达式（如 get . "o"）含空格，作为函数实参必须加括号——
+// 否则 get 会被当成零参函数，编译通过但渲染必然失败。
+func (c *Compiler) argExprExpr(raw string) string {
+	return wrapExpr(c.numberExpr(raw))
 }
 
 // attrOr 取属性值，缺失时用默认值。

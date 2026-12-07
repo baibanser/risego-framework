@@ -339,3 +339,41 @@ func TestTemplateNameEscapeRejected(t *testing.T) {
 		t.Fatalf("正常模板应可渲染: %q %v", out, err)
 	}
 }
+
+// ── T7 回归：volist 的变量 offset/length 与变量 empty ───────────────
+
+// VOL-1 回归：offset/length 传变量此前生成 `get . "o"` 裸表达式——
+// get 被当成零参函数，编译通过但渲染必然失败。修复后必须可正常渲染。
+func TestVolistVarOffsetLength(t *testing.T) {
+	src := `{volist name="list" id="vo" offset="$o" length="$n"}{$vo};{/volist}`
+	data := map[string]any{
+		"o":    1,
+		"n":    2,
+		"list": []any{"a", "b", "c", "d"},
+	}
+
+	got := render(t, src, data)
+	if got != "b;c;" {
+		t.Fatalf("变量 offset/length 渲染不符: %q", got)
+	}
+}
+
+// EMPTY-1 回归：empty 属性支持变量（对齐 TP 的 empty="$msg"）。
+func TestVolistEmptyVar(t *testing.T) {
+	src := `{volist name="list" id="vo" empty="$msg"}x{/volist}`
+	if got := render(t, src, map[string]any{"list": []any{}, "msg": "暂无数据"}); got != "暂无数据" {
+		t.Fatalf("empty 变量渲染不符: %q", got)
+	}
+
+	// 字面量路径保持不变
+	src2 := `{volist name="list" id="vo" empty="暂无"}x{/volist}`
+	if got := render(t, src2, map[string]any{"list": []any{}}); got != "暂无" {
+		t.Fatalf("empty 字面量渲染不符: %q", got)
+	}
+
+	// 非空列表不触发 empty
+	src3 := `{volist name="list" id="vo" empty="$msg"}{$vo}{/volist}`
+	if got := render(t, src3, map[string]any{"list": []any{"有"}, "msg": "暂无数据"}); got != "有" {
+		t.Fatalf("非空列表不应触发 empty: %q", got)
+	}
+}
