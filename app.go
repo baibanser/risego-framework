@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -1317,23 +1318,15 @@ func (a *App) Routes() []RouteInfo {
 	return out
 }
 
-// URL 按命名路由生成地址，未用到的参数自动拼成查询串。
+// buildFromRoute 由命名路由定义生成地址，未用到的参数自动拼成查询串。
 //
 //	app.Get("/user/:id", h).Name("user.read")
 //	app.URL("user.read", map[string]any{"id": 7, "tab": "info"})
 //	// → /user/7?tab=info
 //
-// 路由名不存在或必填参数缺失时返回空串（调用方自行降级）。
-//
-// 说明（T10 迁移待议项）：TP 的 url('user/read') 模块寻址式反查未提供，
-// 本方法仅支持命名路由反查；迁移影响面在 T10 全局收口时对照
-// migration-guide 统一评估。
-func (a *App) URL(name string, params ...map[string]any) string {
-	idx, ok := a.names[name]
-	if !ok {
-		return ""
-	}
-
+// 必填参数缺失时返回空串（调用方自行降级）。参数值含 "/" 时同样返回
+// 空串（U1：单段参数按两段匹配必然 404，与其生成必死地址不如显式降级）。
+func (a *App) buildFromRoute(idx int, params ...map[string]any) string {
 	def := a.routes[idx]
 	rest := map[string]any{}
 	if len(params) > 0 {
@@ -1391,14 +1384,24 @@ func (a *App) URL(name string, params ...map[string]any) string {
 
 // methodNotAllowed 生成 405 或 OPTIONS 响应。
 //
-// 说明（审查 F10，待议项）：405 响应恒为 JSON，不做内容协商——浏览器
-// Accept: text/html 也拿到 JSON，而 TP 是错误页。是否引入协商取决于
-// 错误渲染体系统一方案，当前维持 JSON（错误页由 a.errs 渲染器负责）。
+// F10 迁移修复：405 做内容协商——浏览器（Accept: text/html）拿错误页，
+// 对齐 TP 的错误页行为；API/AJAX 客户端仍拿 JSON（默认 Accept 不含
+// text/html，行为不变）。
+//
+// OPTIONS 已按 RFC 处理（204+Allow）。route:gen 生成的 Any 路由会让
+// OPTIONS 落到业务 action——不做自动拦截：会破坏 CORS 预检等对
+// OPTIONS 有真实语义的 handler（同族待议项的裁决：维持现状）。
 func (a *App) methodNotAllowed(r *http.Request, allowed []string) *Response {
 	allow := strings.Join(allowed, ", ")
 
 	if r.Method == http.MethodOptions {
 		return NoContent().SetHeader("Allow", allow)
+	}
+
+	if wantsHTML(r) {
+		resp := HTML(methodNotAllowedPage(r, allow), http.StatusMethodNotAllowed)
+		resp.SetHeader("Allow", allow)
+		return resp
 	}
 
 	resp := JSON(map[string]any{
@@ -1409,7 +1412,150 @@ func (a *App) methodNotAllowed(r *http.Request, allowed []string) *Response {
 	return resp
 }
 
-// URL 用默认应用生成命名路由地址。
+// wantsHTML 判断请求是否来自浏览器。协商口径与 exception.Renderer 一致：
+// AJAX 与显式声明要 JSON 的请求永远拿 JSON，避免前端拿到一页 HTML。
+func wantsHTML(r *http.Request) bool {
+	accept := r.Header.Get("Accept")
+	if strings.Contains(accept, "application/json") {
+		return false
+	}
+	if r.Header.Get("X-Requested-With") == "XMLHttpRequest" {
+		return false
+	}
+	return strings.Contains(accept, "text/html")
+}
+
+// methodNotAllowedPage 渲染 405 错误页。风格与 exception 调试页一致，
+// 但 405 是客户端错误——不放堆栈，只讲清「路径存在、方法不对、允许什么」。
+func methodNotAllowedPage(r *http.Request, allow string) string {
+	var b strings.Builder
+	title := "405 · Method Not Allowed"
+	b.WriteString(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`)
+	b.WriteString(`<meta name="viewport" content="width=device-width,initial-scale=1">`)
+	fmt.Fprintf(&b, `<title>%s · RiseGo</title>`, html.EscapeString(title))
+	b.WriteString(`<style>
+:root{color-scheme:light dark}
+body{margin:0;padding:80px 24px;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+     background:#fbfbfa;color:#1a1a1a}
+.wrap{max-width:560px;margin:0 auto}
+h1{margin:0 0 6px;font-size:20px;font-weight:600}
+.badge{display:inline-block;padding:2px 8px;border-radius:6px;background:#fdecec;color:#b42318;
+       font-size:12px;font-weight:500;margin-bottom:14px}
+.msg{margin:0 0 12px;font-size:15px;color:#444;word-break:break-all}
+code{padding:1px 6px;background:#f0f0ed;border-radius:4px;font:13px ui-monospace,SFMono-Regular,Menlo,monospace}
+.foot{margin-top:36px;color:#999;font-size:12px}
+@media (prefers-color-scheme:dark){
+ body{background:#131313;color:#ededed}
+ .badge{background:#3a1715;color:#ff9b91}
+ .msg{color:#b4b4b4}
+ code{background:#1b1b1b}
+}
+</style></head><body><div class="wrap">`)
+	fmt.Fprintf(&b, `<span class="badge">%s</span>`, html.EscapeString(title))
+	b.WriteString(`<h1>请求方法不被允许</h1>`)
+	fmt.Fprintf(&b, `<p class="msg">路径 <code>%s</code> 存在，但不接受 <code>%s</code> 请求。</p>`,
+		html.EscapeString(r.URL.Path), html.EscapeString(r.Method))
+	fmt.Fprintf(&b, `<p class="msg">允许的方法：<code>%s</code></p>`, html.EscapeString(allow))
+	b.WriteString(`<div class="foot">RiseGo</div></div></body></html>`)
+	return b.String()
+}
+
+// URL 用默认应用生成地址（命名路由优先，斜杠形式走模块寻址，见 App.URL）。
 func URL(name string, params ...map[string]any) string {
 	return Default().URL(name, params...)
+}
+
+// URL 生成地址。反查顺序与 TP 的 Url::build 一致：
+//
+//  1. 命名路由（点分名）：URL("user.read", {"id": 7}) → /user/7。
+//     路由名不存在或必填参数缺失时返回空串（调用方自行降级）。
+//  2. 模块寻址（TP 迁移兼容，斜杠形式）：URL("user/read") → /user/read。
+//     规则见 moduleAddressURL。
+func (a *App) URL(name string, params ...map[string]any) string {
+	if idx, ok := a.names[name]; ok {
+		return a.buildFromRoute(idx, params...)
+	}
+	if out, ok := a.moduleAddressURL(name, params...); ok {
+		return out
+	}
+	return ""
+}
+
+// moduleAddressURL 实现 TP 迁移兼容的模块寻址 URL 生成。
+//
+// TP 的 url() 在路由名未命中时，直接按 模块/控制器/操作 拼地址
+// （Url::parseUrl），不校验目标是否存在——生成侧宽松，无效地址在
+// 请求期 404。这里保持同一语义：
+//
+//	URL("user/read")           → /user/read           （route:gen 注册形态，直连命中）
+//	URL("index/user/read")     → /index/user/read     （手写形态，moduleHandler 剥前缀命中）
+//	URL("user")                → /user                （控制器根，Index 的注册形态）
+//	URL("user/read", {"id":7}) → /index/user/read/id/7（TP 默认 pathinfo 参数风格）
+//
+// 带参数时补默认模块前缀是刻意的：pathinfo 参数依赖 moduleHandler 注入，
+// 而 moduleHandler 把首段当模块剥掉——不带前缀的 /user/read/id/7 会把
+// read 当控制器、id 当操作，无法命中 /user/read。与 TP 行为一致
+// （TP 生成的模块地址本来就带模块前缀）。
+//
+// 与 TP 的其他差异（有意）：
+//   - 不追加伪静态后缀（请求侧对有无后缀等价，省一次配置读取）
+//   - 参数值含 "/" 时改走查询串（pathinfo 单段无法往返，与 U1 同理）
+//   - 不做 URL 绑定 / 别名路由（本框架无此机制）
+func (a *App) moduleAddressURL(addr string, params ...map[string]any) (string, bool) {
+	segs := strings.Split(strings.Trim(addr, "/"), "/")
+	if len(segs) == 0 || len(segs) > 3 {
+		return "", false
+	}
+	for _, s := range segs {
+		// 点号属于路由名命名空间（route:gen 全部用点分名），
+		// 混进来会把 user.read 当控制器生成 /user.read——拒绝。
+		if s == "" || strings.ContainsAny(s, ".:?#") {
+			return "", false
+		}
+	}
+
+	var module, controller, action string
+	switch len(segs) {
+	case 1:
+		controller = segs[0] // 控制器根：Index 的注册形态
+	case 2:
+		controller, action = segs[0], segs[1]
+	case 3:
+		module, controller, action = segs[0], segs[1], segs[2]
+	}
+
+	base := moduleRoutePath(module, controller, action)
+
+	// 带参数时补默认模块前缀（见函数注释），并给单段形式补默认操作——
+	// /index/user/id/7 会把 id 当操作，必须写成 /index/user/index/id/7。
+	hasParams := len(params) > 0 && len(params[0]) > 0
+	if hasParams && len(segs) < 3 {
+		pol := a.currentURLPolicy()
+		if len(segs) == 1 {
+			action = pol.defaultAction
+		}
+		base = moduleRoutePath(pol.defaultModule, controller, action)
+	}
+
+	out := base
+	query := url.Values{}
+	if hasParams {
+		keys := make([]string, 0, len(params[0]))
+		for k := range params[0] {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := fmt.Sprint(params[0][k])
+			if v == "" || strings.Contains(v, "/") {
+				query.Set(k, v) // pathinfo 单段放不下的走查询串
+				continue
+			}
+			out += "/" + url.PathEscape(k) + "/" + url.PathEscape(v)
+		}
+	}
+	if len(query) > 0 {
+		out += "?" + query.Encode()
+	}
+	return out, true
 }
