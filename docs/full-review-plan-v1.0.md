@@ -28,7 +28,7 @@
 | 轨道 | 模块 | 规模（非测试） |
 |---|---|---|
 | T1 路由 | internal/radix + app.go 路由段 + group.go + url.go + dispatch.go + internal/routegen | ~1,600 |
-| T2 HTTP 核心 | context.go + response.go + bind.go + domain.go + resource.go + errors.go + app.go 入口段 | ~1,600 |
+| T2 HTTP 核心 | ✅ 完成 | pooled Context reset 12 字段全核对（无残留，最高风险点排除）；flusher 契约四项落实；坐实修复 6 项（C1 Session 池外 panic P1、C3 域名 Route 裸崩溃、C4 域名幻影、R1a Content-Type 覆盖、D4 泛二级吃裸域、A1 Abort 多参数），见 §三 T2；行为变更 2 处（裸域域名语义、Content-Type 优先级） | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T3 横切 | config + container + event + lang + log + trace + exception | ~2,270 |
 | T4 会话缓存 | session + cache（含 flash） | ~1,700 |
 | T5 HTTP 组件 | http/binding + cookie + csrf + upload + reqcache + pprof + internal/token | ~1,335 |
@@ -298,6 +298,40 @@ invoke 全局链单闭包设计、serve() panic/flusher/writeTracker 生命周�
 - 文档矛盾扫描：README / migration-guide / compatibility-policy / coverage-matrix 相互对照（含 Y1 radix 包注释）。
 - 测试覆盖对照 coverage-matrix，产出缺口清单。
 - 工程档案 §6.2 遗留（X2/X3）与 §7 待办逐项清点确认。
+
+
+## T2 HTTP 核心审查记录（2026-12-08，随审随修）
+
+### 审查面
+context.go(610)/response.go(304)/bind.go(157)/domain.go(294)/resource.go(168)/errors.go(64)/app.go 入口与 serve 段。
+
+### 正面结论（七维核对通过）
+- **pooled Context reset 完整性（全框架最高风险点）**：12 个字段逐一核对全部覆盖——Request/Writer/app/session/routeVars/values/once/query/body/fileErr/merged/flushers，无跨请求残留；v0.2.0 container 竞态史无重演
+- **OnResponseFlush 契约**：FIFO、err 透传、serve defer 保证执行（含 panic 路径，LIFO 声明次序正确）、reset 复用底层数组安全
+- **serve() 生命周期**：panic 兜底与 flusher 的 defer 次序、commitSession 先于写出、writeTracker 防重渲染、ErrResponseWritten 中断、域名/默认两路径共用 serve——全部正确
+- **XFF 处理**：默认只信 RemoteAddr、trusted_proxies 时「从右往左跳可信跳取第一个不可信」标准算法、非 IP 条目跳过不返回——安全设计到位
+- **Negotiate/Download/bind**：类型分支完整、流式 + RFC 5987 文件名编码正确、Bind 反射注册期 fail-fast（签名错启动即 panic）、resource filter 未知动作 panic——方向一致
+
+### 坐实并修复（6 项）
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| C1 | P1 | 池外 NewContext（未绑 App）调 Session() nil panic | 回退包级惰性默认管理器（对齐 Cache/Config 兜底模式） |
+| C3 | P2 | 域名路由 Route.Name/Path/Method 触发 index out of range [-1] | 明确 panic 说明（域名路由不暴露全局命名） |
+| C4 | P2 | 域名组内重复注册幻影记录（Y3 同族） | Host.add 原地更新，与 App.add 同规则 |
+| R1a | P2 | applyHeader 无条件覆盖显式 Content-Type | 优先级：SetHeader 显式 > ContentType 字段 > 嗅探 |
+| D4 | P2 | 泛二级 `*` 吃裸域（TP subDomain 为空时泛匹配跳过） | `len(labels) > 2` 守卫，对齐 TP 语义；行为变更 |
+| A1 | O | Abort 只取 msg[0] | fmt.Sprint(msg...) |
+
+### 未坐实
+- C2（Resource 撞名 panic 风险）：Y3 去重使同 path 重复注册返回同 idx，Name 幂等放行——行为正确
+
+### 待议差异登记（不修，留 T10）
+- 4 段 host（a.b.example.com）下 pan 值语义：RiseGo 取最左段（`*` 占一段的文档化语义），TP 取 subDomain 末段
+- Bind 撞名静默跳过（保留先注册）vs Resource 撞名 panic（Y8 语义）——两种注册入口的不一致
+- 入口两处短路（空段 404/deny 404）不经 serve → 无 trace 面板记录——设计合理（无中间件执行），已知悉
+
+### 验证
+临时验证 5 项（C1/C3/C4/R1a 坐实 + C2 证伪）已删；正式回归 +8（domain_test 2、context_offline_test 新建 2、response_content_type_test 新建 3、TestDomainCatchAll 重写锚定 TP 语义）；全量 -race 绿、check.sh 11 项全绿。
 
 ## 四、执行顺序与验证手段
 
