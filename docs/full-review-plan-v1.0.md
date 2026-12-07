@@ -202,6 +202,8 @@
 | U1 | URL() 生成含 `%2F` 的地址回访 404，生成与匹配契约断裂 | 生成侧对含斜杠参数改查询串或分段转义；匹配侧不动 |
 | F3 | internal/radix 包零测试文件，内核缺陷漏网主因 | 补内核级测试（可携带 R1–R7 已验证用例） |
 
+> 落地记录（Fix-2，2026-12-08）：P1 七项全部修复——Y2 改为注册期 fail-fast panic；Y3 add() 原地更新；Y7 内核 Match HEAD→GET 回退 + Allowed 补 HEAD + moduleHandler 放开 HEAD 兜底；A1 重注册移除桶内旧条目；A2 matchAlias 补去尾斜杠查找；U1 URL() 对含 / 的参数值返回空串；F3 internal/radix 测试由 8 项扩至 12 项。
+
 ### P2（10 项）
 
 Y8 注册期冲突无检测全家桶（路由重复/Name 覆盖/A6 同桶别名/U2 同名参数/G1 手写冲突——建议统一 fail-fast）；F1 Allow 头不含参数段替代路径；A3 别名参数数不匹配静默出错；A4 根路径别名死配置；D2 协议相对 Referer 跳外域；D5 Success 参数序笔误静默丢 url；G1 routegen 非约定布局双 app 断链 import；F10 405 恒 JSON；coverage-matrix `[:name]` 虚标（本批新增）；TP `url('user/read')` 寻址式反查缺失（迁移评估）。
@@ -314,7 +316,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 
 | 轨道 | 状态 | 产出 | 备注 |
 |---|---|---|---|
-| T1 路由 | ✅ 完成（R0–R7） | 终版分级清单见 §三 T1 汇总：P0×2、P1×7、P2×10、O×4，附修复批次建议（Fix-1/2/3/O） | **Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；剩余 Fix-2（P1）待批 |
+| T1 路由 | ✅ 完成（R0–R7） | 终版分级清单见 §三 T1 汇总：P0×2、P1×7、P2×10、O×4，附修复批次建议（Fix-1/2/3/O） | **Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；**Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；**Fix-2 已落地**（2026-12-08）：Y2（注册期 panic）/Y3（add 去重）/Y7（内核 HEAD→GET 回退 + Allow 补 HEAD + moduleHandler 条件）/A1（别名重注册桶清理）/A2（静态别名尾斜杠）/U1（URL 参数含 / 返回空串）+ F3 内核测试扩至 12 项，check.sh 11 项全绿；剩余 Fix-3（P2 打包）与 O 批待批 |
 | T2 HTTP 核心 | 未开始 | — | |
 | T3 横切 | 未开始 | — | |
 | T4 会话缓存 | 未开始 | — | |
