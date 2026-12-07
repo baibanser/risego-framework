@@ -151,6 +151,12 @@
 - **ToMap 丢弃已预载关联（P2）**：With("posts") 预载后 ToMap 输出
   不含 posts，与 TP 的 toArray 语义不一致。现输出已预载关联（键为
   关联名），子模型递归 ToMap，受 hidden/visible 约束。
+- **volist 变量 offset/length 渲染必炸（P3）**：thinktpl 的
+  offset/length 传变量时生成裸 get 表达式，get 被当成零参函数，
+  编译通过但渲染必然失败且报错难懂。现变量表达式经参数级括号包装。
+- **volist 的 empty 不支持变量（P3）**：empty="$msg" 原样输出字面
+  文本。TP 支持 empty 传变量，现以 $ 开头时编译成取值指令，
+  字面量路径行为不变。
 
 ## [0.4.0] - 2026-12-08
 

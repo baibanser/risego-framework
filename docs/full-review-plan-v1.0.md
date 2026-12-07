@@ -269,7 +269,7 @@ invoke 全局链单闭包设计、serve() panic/flusher/writeTracker 生命周�
 - X2（mock 之外真实库执行测试缺口）现状评估。
 - 自检红线：查询过滤是否下推 SQL，杜绝全表捞出后应用层过滤。
 
-### T7 视图模板
+### T7 视图模板（2026-12-08 完成）
 
 范围：`view/thinktpl`(3051)。
 
@@ -481,6 +481,30 @@ binding(256) + cookie(209) + csrf(127) + upload(433) + reqcache(207) + pprof(60)
 - REL-O3：HasOne/BelongsTo preload 未命中缓存 nil 后，惰性 Get() 会二次回查（轻微，语义正确）
 - CAST-O1：CastTimestamp encode 不支持 *time.Time 字段（报错信息可再明确）
 
+### T7：view/thinktpl 审查记录（2026-12-08 完成）
+
+范围：compiler / funcs / tags / expr / taglib / extend / engine 共 2,809 行（不含测试）。
+
+#### 核对通过
+- **转义架构正确**：编译产物是 html/template 源码，变量经 `get` 取值后由 html/template 上下文转义（HTML/JS/CSS/URL）；不转义只有显式 `|raw` 一个口子（模板作者 opt-out）
+- **fail-fast 立场贯彻**：路径非法/系统变量/未知属性/标签不配对全部编译期报错，注释明确「绝不静默生成取空的表达式」
+- **注入面**：标签库注册期冲突一次性报出（重名/斜杠开头/缺 Handler）；`loadNamed` 用 Clean+IsAbs 挡路径穿越；`{url}` 拒绝动态路由名；`{token}` 数据缺 `__token__` 时整个输入框不输出（fail-visible）
+- **容错分层合理**：判断类函数（is_in/is_between/is_present）类型不匹配返回 false 而非 panic；slice clamp 越界；seq 上限 10000 防死循环；`Get` 缺失路径返回空串对齐 TP
+- **extend 继承**：seen 阻断循环继承、嵌套 block 深度计数、多层继承中间层保留未覆盖 block
+- **引擎**：Reload 失败保留旧模板（热更新不炸线上）；模板名重复报错
+
+#### 坐实并修复（2 项）
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| VOL-1 | P3 | volist 的 offset/length 传变量时生成裸 `get . "o"` 表达式——探针实测 Parse 通过（get 被当零参函数）但**渲染必然失败**且报错难懂，违反「编译期大声报错」立场；字面量路径正常 | numberExpr 产物经 wrapExpr 参数级包装（argExprExpr） |
+| EMPTY-1 | P3 | volist `empty="$msg"` 原样输出字面文本 `$msg`——TP 支持 empty 传变量 | empty 属性以 $ 开头时编译成取值指令，字面量路径不变 |
+
+#### 登记不改（O/待议）
+- ENG-O1：dev 模式每次渲染全量 WalkDir + 重编译所有模板（TP 按文件 mtime 单文件重编译）——开发期性能可接受，量大后可按 mtime 增量
+- INC-O1：`{include}` 不支持 TP 的属性传参（file 后的属性作为变量传给子模板）
+- LIT-O1：`{/literal}` 闭合匹配只认小写（`{/LITERAL}` 会让剩余全文被当 literal 吞掉）；嵌套 literal 不支持（TP 同）
+- DATE-O1：phpLayout 的 `G`（PHP 无前导零小时）映射到 Go "15"（有前导零）；未覆盖 U/W 等冷门 token
+
 ## 四、执行顺序与验证手段
 
 ```
@@ -506,7 +530,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 | T4 会话缓存 | ✅ 完成 | AR6 评估：触发条件已到，双 go-redis 连接确认，共享工厂建议待裁决；坐实修复 3 项（文件驱动同键并发写 ENOENT P1——实测 28/32 失败、File.Increment 重置 TTL、codec 缺 uint8/16），见 §三 T4 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T5 HTTP 组件 | ✅ 完成 | CSRF fail-closed/cookie 签名绑名/upload 防线/reqcache 协作全部核对通过；坐实修复 5 项（**reqcache 非 200 状态码丢失 P1——实测 418→200**、X-Rise-Cache 三态补齐、pprof 前缀边界、binding uint 分支、StampName 同秒覆盖），见 §三 T5 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T6 数据层 | ✅ 完成 | R1（db 包 + pgx 驱动）：注入面防线核对通过；坐实修复 4 项（**DoUpdateWhere op 裸拼可注入 P1**、OnConflict 列重复、事务内 SQL 漏观测、缺表名报错难懂）。R2（orm + paginate）：模型事件/脏检查/关联预载/聚合注入面核对通过；坐实修复 4 项（**聚合方法绕过 prepareQuery——SetInc 全表 UPDATE P1**、paginate href 注入 P2、cast bool panic P2、ToMap 丢关联 P2），见 §三 T6 | R1+R2 已随审随修（2026-12-08），check.sh 11 项全绿 |
-| T7 视图模板 | 未开始 | — | |
+| T7 视图模板 | ✅ 完成 | 架构核对通过（编译成 html/template 复用其转义、fail-fast 编译期报错、标签库注册期冲突检查、loadNamed 防路径穿越、extend 循环继承阻断）；坐实修复 2 项（volist 变量 offset/length 裸表达式渲染必炸、empty 不支持变量），见 §三 T7 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T8 校验 | 未开始 | — | |
 | T9 工具链 | 未开始 | — | |
 | T10 收口 | 未开始 | — | |
