@@ -354,3 +354,33 @@ func TestDomainRouteMetadataPanicsClearly(t *testing.T) {
 		r.Method()
 	}()
 }
+
+// 4 段 host 下泛二级的 pan 与 www 判定按 TP 口径
+// （Route::checkDomain：pan = subDomain 末段 = host 倒数第二段）。
+func TestDomainCatchAllFourLabels(t *testing.T) {
+	app := risetest.New(t)
+
+	app.Domain("*", func(d *rise.Host) {
+		d.Get("/x", func(c *rise.Context) (any, error) {
+			return "catchall:" + c.PanDomain(), nil
+		})
+	})
+
+	// a.b.example.com：pan 取 subDomain 末段 b（TP 语义），不再是 a
+	resp := app.Client().RequestWithHost(http.MethodGet, "a.b.example.com", "/x")
+	if resp.Code != http.StatusOK || resp.Body.String() != "catchall:b" {
+		t.Fatalf("4 段 host 的 pan 应为倒数第二段 b: %d %q", resp.Code, resp.Body.String())
+	}
+
+	// 倒数第二段是 www：整体跳过泛二级（TP 把 www 结尾子域与裸域等价）
+	resp = app.Client().RequestWithHost(http.MethodGet, "a.www.example.com", "/x")
+	if resp.Code != http.StatusNotFound {
+		t.Fatalf("倒数第二段为 www 不应命中泛二级（TP 语义），实际 %d", resp.Code)
+	}
+
+	// 前缀是 www 但倒数第二段不是：照常命中
+	resp = app.Client().RequestWithHost(http.MethodGet, "www.b.example.com", "/x")
+	if resp.Code != http.StatusOK || resp.Body.String() != "catchall:b" {
+		t.Fatalf("www 前缀 + b 后缀应命中且 pan=b: %d %q", resp.Code, resp.Body.String())
+	}
+}

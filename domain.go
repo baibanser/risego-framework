@@ -198,6 +198,8 @@ func (a *App) AllDomainRoutes() []DomainRouteEntry {
 //
 // 返回的 panDomain 是通配符占到的部分（`*.example.com` 访问
 // `api.example.com` 时是 "api"），会被注入路由变量供 handler 读取。
+// 泛二级 `*` 的 pan 取 subDomain 末段（TP 口径）：a.b.example.com
+// 是 "b"，与 TP 的 Route::checkDomain 一致。
 func (a *App) matchDomain(host string) (*domainGroup, string, bool) {
 	a.domMu.Lock()
 	defer a.domMu.Unlock()
@@ -232,13 +234,15 @@ func (a *App) matchDomain(host string) (*domainGroup, string, bool) {
 		return g, labels[0], true
 	}
 
-	// 3. 泛二级：* 匹配任意 host，但 www 视为裸域（与 TP 一致）
-	// T2-D4：TP 的泛匹配只在 subDomain 非空时进行——host 少于 3 段
-	// （裸域 example.com）时 subDomain() 为空，泛匹配整体跳过。此前
-	// 裸域会命中 * 组且把裸域第一段当 pan 子域，与 TP 不一致。
-	if len(labels) > 2 && labels[0] != "www" {
+	// 3. 泛二级：* 匹配任意 host。pan 与 www 判定按 TP 口径
+	// （Route::checkDomain）：subDomain 是 host 去掉末两段（根域按 2 段
+	// 假设，TP 的 url_domain_root 配置本框架未提供），pan 取其末段即
+	// labels[len-3]；该段为 www 时整体跳过——TP 把 www 结尾的子域与
+	// 裸域等价看待。此前取最左段且只判 labels[0] != "www"：4 段 host 下
+	// a.b.example.com 的 pan 是 a（TP 是 b），a.www.example.com 会误命中。
+	if len(labels) > 2 && labels[len(labels)-3] != "www" {
 		if g, ok := a.domains["*"]; ok {
-			return g, labels[0], true
+			return g, labels[len(labels)-3], true
 		}
 	}
 

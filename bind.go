@@ -45,7 +45,8 @@ var (
 //     与 TP 的 URL 习惯一致；
 //   - 路由自动命名为「前缀末段.动作名」（blog.read），可直接
 //     app.URL("blog.read") 反查——与 Resource 的命名规则相同；
-//   - 自动命名撞车（同名已存在）时保留先注册的，不覆盖；
+//   - 自动命名撞车：同路径（动词配对 GetUserInfo + PostUserInfo）放行，
+//     不同路径装配期 panic（与 Resource/Y8 的 fail-fast 一致）；
 //   - 控制器须传指针：值的方法集拿不到指针接收者方法，用户会莫名
 //     少路由，宁可直接 panic 提示。
 func (a *App) Bind(prefix string, controller any) {
@@ -81,12 +82,31 @@ func (a *App) Bind(prefix string, controller any) {
 		}
 		r := a.add(method, path, handler)
 		if action != "" {
-			name := group + "." + camelToSnake(action)
-			if _, taken := a.names[name]; !taken {
-				r.Name(name)
-			}
+			a.bindName(r, group+"."+camelToSnake(action), path)
 		}
 	}
+}
+
+// bindName 给自动命名的路由注册名字，撞名语义与 Resource/Y8 对齐：
+//
+//   - 名字未占用 → 正常注册；
+//   - 已占用但路径相同 → 放行（动词配对：GetUserInfo + PostUserInfo
+//     注册同一路径 /blog/user_info，共用 blog.user_info 是合法用法，
+//     名字保留先注册者无害——地址一致）；
+//   - 已占用且路径不同 → 装配期 panic。此前静默跳过会让
+//     app.URL("blog.read") 悄悄反查到错误地址且无任何提示，
+//     与 Name() 重名 panic（Y8）的 fail-fast 立场相悖。
+//
+// **行为变更**：跨控制器/手写路由的自动命名冲突从静默跳过改为 panic。
+func (a *App) bindName(r *Route, name, path string) {
+	if old, ok := a.names[name]; ok {
+		if old == r.idx || a.routes[old].Path == path {
+			return
+		}
+		panic(fmt.Sprintf("rise: Bind 自动命名 %q 与已注册路由冲突（已指向 %s %s），"+
+			"请调整控制器前缀或改用手动命名", name, a.routes[old].Method, a.routes[old].Path))
+	}
+	r.Name(name)
 }
 
 // takesContext 判断方法（含接收者）是否带 *Context 参数。

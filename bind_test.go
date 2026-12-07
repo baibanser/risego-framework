@@ -185,3 +185,45 @@ func TestBindNameCollisionKeepsFirst(t *testing.T) {
 		t.Fatalf("后绑定应覆盖处理器: %q", r.Body.String())
 	}
 }
+
+// ── 撞名 fail-fast（与 Resource/Y8 对齐）────────────────────────────
+
+// 同路径动词配对：GetUserInfo + PostUserInfo 共用 blog.user_info 是合法用法。
+type pairedVerbs struct{}
+
+func (pairedVerbs) GetUserInfo(c *rise.Context) (any, error)  { return "get", nil }
+func (pairedVerbs) PostUserInfo(c *rise.Context) (any, error) { return "post", nil }
+
+func TestBindVerbPairingSharesName(t *testing.T) {
+	app := risetest.New(t)
+	app.Bind("/api", &pairedVerbs{}) // 不应 panic
+
+	if u := app.URL("api.user_info"); u != "/api/user_info" {
+		t.Fatalf("动词配对应共用名字: %q", u)
+	}
+	if r := app.Client().Get("/api/user_info"); r.Body.String() != "get" {
+		t.Fatalf("GET 路径应注册: %q", r.Body.String())
+	}
+	if r := app.Client().Post("/api/user_info", nil); r.Body.String() != "post" {
+		t.Fatalf("POST 路径应注册: %q", r.Body.String())
+	}
+}
+
+// 跨控制器/手写路由的命名冲突：装配期 panic，不再静默跳过。
+type blogReader struct{}
+
+func (blogReader) Read(c *rise.Context) (any, error) { return "bound", nil }
+
+func TestBindNameCollisionPanics(t *testing.T) {
+	app := risetest.New(t)
+	app.Get("/other/read", func(c *rise.Context) (any, error) { return nil, nil }).Name("blog.read")
+
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("跨路径命名冲突应 panic")
+		} else if !strings.Contains(fmt.Sprint(r), "blog.read") {
+			t.Fatalf("panic 信息应含冲突名字: %v", r)
+		}
+	}()
+	app.Bind("/blog", &blogReader{})
+}
