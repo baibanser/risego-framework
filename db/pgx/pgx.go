@@ -173,7 +173,9 @@ func (c *Conn) StartTrans(ctx context.Context) (*Tx, error) {
 	if err != nil {
 		return nil, wrapError(err)
 	}
-	return &Tx{tx: tx}, nil
+	// 观测钩子随事务传递：事务内恰恰是最该盯住慢 SQL 的地方
+	//（长事务持锁），漏观测等于监控盲区。
+	return &Tx{tx: tx, observe: c.observe}, nil
 }
 
 // Transaction 在事务中执行 fn：返回 nil 提交，返回 error（或 panic）回滚。
@@ -195,7 +197,7 @@ func (c *Conn) Transaction(ctx context.Context, fn func(tx *Tx) error) (err erro
 		}
 	}()
 
-	if err := fn(&Tx{tx: tx}); err != nil {
+	if err := fn(&Tx{tx: tx, observe: c.observe}); err != nil {
 		return err
 	}
 

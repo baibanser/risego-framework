@@ -174,6 +174,10 @@ func (q *Query) Column(field string, key ...string) (any, error) {
 // Chunk 分块处理结果（对应 ThinkPHP 的 chunk）。
 //
 // 回调返回 false 时提前终止。返回 true 表示全部处理完毕。
+//
+// 注意：OFFSET 翻页的页界依赖确定的行序——没有排序时 PG 不保证
+// 每页顺序一致，迭代期间有写入会跳行或重复。要稳定的分块请用
+// ChunkByID（keyset 翻页），或在查询上先 Order 一个唯一列。
 func (q *Query) Chunk(size int, fn func(rows []map[string]any) bool) error {
 	if size <= 0 {
 		return fmt.Errorf("db: chunk size must be positive")
@@ -267,6 +271,9 @@ func (q *Query) incDec(field, op string, step []any) (int64, error) {
 	if q.buildErr != nil {
 		return 0, q.buildErr
 	}
+	if q.table == "" {
+		return 0, fmt.Errorf("db: table not set")
+	}
 	if q.conn == nil {
 		return 0, fmt.Errorf("db: connection is nil")
 	}
@@ -311,6 +318,9 @@ func (q *Query) incDec(field, op string, step []any) (int64, error) {
 func (q *Query) InsertAll(rows []map[string]any) (int64, error) {
 	if q.buildErr != nil {
 		return 0, q.buildErr
+	}
+	if q.table == "" {
+		return 0, fmt.Errorf("db: table not set")
 	}
 	if len(rows) == 0 {
 		return 0, fmt.Errorf("db: insertAll data is empty")
@@ -457,6 +467,9 @@ func (q *Query) Update(data map[string]any) (int64, error) {
 	if q.buildErr != nil {
 		return 0, q.buildErr
 	}
+	if q.table == "" {
+		return 0, fmt.Errorf("db: table not set")
+	}
 	if len(data) == 0 {
 		return 0, fmt.Errorf("db: update data is empty")
 	}
@@ -504,6 +517,9 @@ func (q *Query) Update(data map[string]any) (int64, error) {
 func (q *Query) Delete() (int64, error) {
 	if q.buildErr != nil {
 		return 0, q.buildErr
+	}
+	if q.table == "" {
+		return 0, fmt.Errorf("db: table not set")
 	}
 	if q.conn == nil {
 		return 0, fmt.Errorf("db: connection is nil")

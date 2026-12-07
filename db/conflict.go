@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -35,7 +36,9 @@ type conflictWhere struct {
 // OnConflict 声明冲突判定列（需要这些列上有唯一索引/主键）。
 //
 // 多个列用逗号分隔或用 variadic 传入，与唯一索引的定义保持一致。
-// 列名会拼进 SQL，因此做标识符校验。
+// 列名会拼进 SQL，因此做标识符校验；重复声明的列自动去重——
+// Replace 等内部路径会在已有声明之上再追加，不去重会生成
+// ON CONFLICT (a, b, a, b) 这类错误目标。
 func (q *Query) OnConflict(columns ...string) *Query {
 	n := q.clone()
 	if len(columns) == 1 && strings.Contains(columns[0], ",") {
@@ -58,7 +61,11 @@ func (q *Query) OnConflict(columns ...string) *Query {
 	if n.conflict == nil {
 		n.conflict = &conflict{}
 	}
-	n.conflict.columns = append(n.conflict.columns, columns...)
+	for _, c := range columns {
+		if !slices.Contains(n.conflict.columns, c) {
+			n.conflict.columns = append(n.conflict.columns, c)
+		}
+	}
 	return n
 }
 
@@ -104,12 +111,39 @@ func (q *Query) DoUpdate(data map[string]any) *Query {
 // DoUpdateWhere 给 DO UPDATE 加条件，只有满足时才更新。
 //
 //	ON CONFLICT (id) DO UPDATE SET ... WHERE counter.hits < 100
+//
+// op 走值比较白名单（=、<>、>、>=、<、<=、LIKE 族等，见 where.go 的
+// opAlias）：这个位置的条件要原样拼进 SQL，与 WhereColumn 同一立场——
+// 拼接位置必须有白名单兜底，写错操作符在执行时报错而不是带病运行。
+// IN/BETWEEN/NULL 这类无值或需切片的语义与签名不符，不支持
+// （需要时请用 DoUpdate 的 Raw 值自行书写）。**行为变更**：原先 op
+// 未校验、任意字符串直拼，现在非法操作符记入 buildErr 执行时抛出。
 func (q *Query) DoUpdateWhere(field, op string, value any) *Query {
 	n := q.clone()
+	norm, err := normalizeOp(op)
+	if err != nil {
+		if n.buildErr == nil {
+			n.buildErr = err
+		}
+		return n
+	}
+	switch norm {
+	case "IN", "NOT IN", "BETWEEN", "NOT BETWEEN", "NULL", "NOTNULL":
+		if n.buildErr == nil {
+			n.buildErr = fmt.Errorf("db: DoUpdateWhere 不支持操作符 %q（只接受单值比较：=、<>、>、>=、<、<=、LIKE 族）", op)
+		}
+		return n
+	}
+	if !ValidIdent(field) {
+		if n.buildErr == nil {
+			n.buildErr = fmt.Errorf("db: invalid column name %q in DoUpdateWhere", field)
+		}
+		return n
+	}
 	if n.conflict == nil {
 		n.conflict = &conflict{}
 	}
-	n.conflict.where = append(n.conflict.where, conflictWhere{field: field, op: op, value: value})
+	n.conflict.where = append(n.conflict.where, conflictWhere{field: field, op: norm, value: value})
 	return n
 }
 
