@@ -90,6 +90,19 @@ func (b *Base) ToMap() map[string]any {
 		out[key] = v
 	}
 
+	// 已预载的关联：With("posts") 的结果以关联名输出，与 TP 的 toArray 一致。
+	// 只输出「已经加载」的——惰性加载入口是 Relation()，这里保持零查询语义。
+	// 虚拟字段同款约束：visible 是白名单语义，关联同样受它管辖。
+	for name, v := range b.relations {
+		if len(b.visible) > 0 && !b.visible[name] {
+			continue
+		}
+		if b.hidden[name] {
+			continue
+		}
+		out[name] = relationToOutput(v)
+	}
+
 	// 虚拟字段：只有获取器、没有对应列。
 	//
 	// ThinkPHP 的 toArray() 会把 getStatusTextAttr 定义的 status_text 一并输出，
@@ -155,6 +168,42 @@ func (b *Base) reflect() (reflect.Value, *meta, bool) {
 	}
 	rv := reflect.ValueOf(b.owner).Elem()
 	return rv, metaOf(rv.Type()), true
+}
+
+// relationToOutput 把关联值转成可 JSON 序列化的形态：
+// 切片逐项转换，单条模型递归 ToMap（未嵌入 Base 的模型原样输出）。
+func relationToOutput(v any) any {
+	if v == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		out := make([]any, 0, rv.Len())
+		for i := range rv.Len() {
+			item := rv.Index(i)
+			if item.Kind() == reflect.Pointer && item.IsNil() {
+				out = append(out, nil)
+				continue
+			}
+			out = append(out, modelToOutput(item.Interface()))
+		}
+		return out
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return nil
+		}
+		return modelToOutput(v)
+	}
+	return v
+}
+
+// modelToOutput 单个模型：实现 ToMap 的递归转换，否则原样输出。
+func modelToOutput(m any) any {
+	if tm, ok := m.(interface{ ToMap() map[string]any }); ok {
+		return tm.ToMap()
+	}
+	return m
 }
 
 // attrOf 读取一个字段并套用获取器。

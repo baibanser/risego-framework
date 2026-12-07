@@ -177,7 +177,10 @@ func (p *Page[T]) HTML() template.HTML {
 		case l.Disabled:
 			fmt.Fprintf(&b, `<li class="disabled"><span>%s</span></li>`, l.Text)
 		default:
-			fmt.Fprintf(&b, `<li><a href="%s">%s</a></li>`, l.URL, l.Text)
+			// URL 含请求 Path（WithContext 传入），必须转义后再进 href——
+			// Path 里出现引号时（例如 %22 解码后）会截断属性注入事件处理器。
+			fmt.Fprintf(&b, `<li><a href="%s">%s</a></li>`,
+				template.HTMLEscapeString(l.URL), l.Text)
 		}
 	}
 

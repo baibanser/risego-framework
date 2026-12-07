@@ -72,10 +72,18 @@ func castDecode(kind string, raw any, dst reflect.Value) (handled bool, err erro
 		n, err := toInt64E(raw)
 		if err != nil {
 			if b, ok := raw.(bool); ok {
+				if dst.Kind() != reflect.Bool {
+					return true, fmt.Errorf("bool cast needs a bool field, got %s", dst.Type())
+				}
 				dst.SetBool(b)
 				return true, nil
 			}
 			return true, err
+		}
+		if dst.Kind() != reflect.Bool {
+			// cast 标错字段类型时必须报错而不是 panic：
+			// 配置错误发生在启动期/请求期，panic 会打穿整个请求。
+			return true, fmt.Errorf("bool cast needs a bool field, got %s", dst.Type())
 		}
 		dst.SetBool(n != 0)
 		return true, nil
@@ -120,6 +128,9 @@ func castEncode(kind string, src reflect.Value) (any, error) {
 		return nil, fmt.Errorf("datetime cast needs time.Time, got %s", src.Type())
 
 	case CastBool:
+		if src.Kind() != reflect.Bool {
+			return nil, fmt.Errorf("bool cast needs a bool field, got %s", src.Type())
+		}
 		if src.Bool() {
 			return 1, nil
 		}
@@ -166,7 +177,10 @@ func decodeArray(raw any, dst reflect.Value) error {
 	if s, ok := raw.([]string); ok {
 		out := reflect.MakeSlice(dst.Type(), len(s), len(s))
 		for i, v := range s {
-			out.Index(i).SetString(v)
+			elem := out.Index(i)
+			if err := setField(elem, v); err != nil {
+				return err
+			}
 		}
 		dst.Set(out)
 		return nil

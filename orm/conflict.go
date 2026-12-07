@@ -43,11 +43,19 @@ func (m *Model[T]) DoUpdateWhere(field, op string, value any) *Model[T] {
 //
 // 与 Create 的分工：Create 从结构体取值、自动填主键与时间戳；
 // InsertMap 给需要精确控制列的场合（如 upsert 的累加表达式）。
+//
+// 写入前检查范围错误：scope 拼错名时静默执行会让排查无从下手。
 func (m *Model[T]) InsertMap(data map[string]any) (int64, error) {
+	if err := m.checkScopeErr(); err != nil {
+		return 0, err
+	}
 	return m.q.Insert(data)
 }
 
 // InsertAllMap 批量插入。
 func (m *Model[T]) InsertAllMap(rows []map[string]any) (int64, error) {
+	if err := m.checkScopeErr(); err != nil {
+		return 0, err
+	}
 	return m.q.InsertAll(rows)
 }

@@ -252,29 +252,69 @@ func (m *Model[T]) Page(page, listRows int) *Model[T] {
 }
 
 // Sum 返回字段求和；同时应用当前条件。
-func (m *Model[T]) Sum(field string) (float64, error) { return m.q.Sum(field) }
+//
+// 与 Select/Count 一样走 prepareQuery：范围方法拼错名时在这里报错，
+// 而不是丢掉范围条件静默执行。
+func (m *Model[T]) Sum(field string) (float64, error) {
+	mq, err := m.prepareQuery()
+	if err != nil {
+		return 0, err
+	}
+	return mq.q.Sum(field)
+}
 
 // Min 返回字段最小值。
-func (m *Model[T]) Min(field string) (any, error) { return m.q.Min(field) }
+func (m *Model[T]) Min(field string) (any, error) {
+	mq, err := m.prepareQuery()
+	if err != nil {
+		return nil, err
+	}
+	return mq.q.Min(field)
+}
 
 // Max 返回字段最大值。
-func (m *Model[T]) Max(field string) (any, error) { return m.q.Max(field) }
+func (m *Model[T]) Max(field string) (any, error) {
+	mq, err := m.prepareQuery()
+	if err != nil {
+		return nil, err
+	}
+	return mq.q.Max(field)
+}
 
 // Avg 返回字段平均值。
-func (m *Model[T]) Avg(field string) (float64, error) { return m.q.Avg(field) }
+func (m *Model[T]) Avg(field string) (float64, error) {
+	mq, err := m.prepareQuery()
+	if err != nil {
+		return 0, err
+	}
+	return mq.q.Avg(field)
+}
 
 // Column 返回单列的值切片；传 key 时返回 map[key]value。
 func (m *Model[T]) Column(field string, key ...string) (any, error) {
-	return m.q.Column(field, key...)
+	mq, err := m.prepareQuery()
+	if err != nil {
+		return nil, err
+	}
+	return mq.q.Column(field, key...)
 }
 
 // SetInc 字段原子自增。
+//
+// 写入方法不应用全局查询范围（那是查询语义），但必须检查范围错误：
+// scope 拼错名时条件没加上，带着 scopeErr 继续执行会变成无 WHERE 的全表写入。
 func (m *Model[T]) SetInc(field string, step ...any) (int64, error) {
+	if err := m.checkScopeErr(); err != nil {
+		return 0, err
+	}
 	return m.q.SetInc(field, step...)
 }
 
 // SetDec 字段原子自减。
 func (m *Model[T]) SetDec(field string, step ...any) (int64, error) {
+	if err := m.checkScopeErr(); err != nil {
+		return 0, err
+	}
 	return m.q.SetDec(field, step...)
 }
 

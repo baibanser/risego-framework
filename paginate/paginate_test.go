@@ -117,3 +117,17 @@ func TestToMap(t *testing.T) {
 		t.Fatalf("data 不符: %#v", m["data"])
 	}
 }
+
+// T6-R2 回归：URL 含 Path（WithContext 传入），必须转义后再进 href。
+// 修复前 `?x=` 之外的引号会截断 href 属性，注入事件处理器。
+func TestHTMLPathEscaped(t *testing.T) {
+	p := paginate.New([]int{1, 2, 3}, 30, 2, 15)
+	p.WithContext(`/list"onmouseover="alert(1)`, nil)
+	html := string(p.HTML())
+	if strings.Contains(html, `"onmouseover`) {
+		t.Fatalf("Path 未转义直接进 href: %s", html)
+	}
+	if !strings.Contains(html, `href="/list&#34;onmouseover=`) {
+		t.Fatalf("href 应包含转义后的 Path: %s", html)
+	}
+}
