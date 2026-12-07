@@ -292,7 +292,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | 字段别名 `Label` | ✅ |
 | 自定义规则 `Extend` / `ExtendMessage` | ✅ |
 | 批量校验 `CheckAll` | ✅ |
-| 结构体 tag 轨道 | ❌ |
+| 结构体 tag 轨道 `validate.Struct`/`StructAll`/`FromStruct` | ✅ 规则串复用轨道 A（unique/token/Extend/Message/Label/Scene 全可用）；键取 json tag 名或 Go 字段名；`validate`/`label` 两个 tag；按声明顺序校验；嵌入结构体展平（键冲突 fail-fast）；配置错误显式报错 |
 
 ### 规则清单（TP 50+ → RiseGo 36）
 

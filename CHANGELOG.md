@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **验证器结构体 tag 轨道（轨道 B）**：`validate.Struct` / `validate.StructAll` /
+  `validate.FromStruct` 支持把规则写在结构体 tag 上，规则语法与 TP 风格规则串
+  （轨道 A）完全复用——unique 查库、token 令牌、Extend 自定义规则、Message/Label/Scene
+  链式配置全部可用。字段键默认取 Go 字段名，带 json tag 时取 json 名（与
+  `BindJSON` 负载键对齐）；`label` tag 提供错误提示字段别名；校验顺序按结构体
+  声明顺序。嵌入结构体展平（键冲突 fail-fast）；非结构体、nil、未导出字段带
+  `validate` tag 等配置错误一律显式报错，不静默跳过。
+
 ### Fixed
 
 - **空段路径错路由（P0）**：`//user` 会命中 `/` 的 handler、`/user//list` 会执行
