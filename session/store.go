@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -17,8 +18,14 @@ import (
 // ── 文件驱动 ────────────────────────────────────────────────────────
 
 // File 把会话写到文件，跨进程共享（同一台机器）。
+//
+// 后台 janitor 每分钟清扫已过期的 .sess 文件：过期文件此前只会在
+// 「同 ID 再次被读/写」时删除——访客会话随请求堆积，磁盘占用在 TTL
+// 窗口内无上界（csrf 惰性建会话 + 每请求 commit 会放大这一点）。
 type File struct {
-	dir string
+	dir       string
+	stop      chan struct{}
+	startOnce sync.Once
 }
 
 // fileData 是落盘格式。
@@ -32,10 +39,55 @@ func NewFile(dir string) (*File, error) {
 	if dir == "" {
 		dir = "runtime/session"
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("session: create dir: %w", err)
 	}
-	return &File{dir: dir}, nil
+	return &File{dir: dir, stop: make(chan struct{})}, nil
+}
+
+// startJanitor 惰性启动过期文件清扫（每分钟一次，首次 Write 时拉起）。
+func (f *File) startJanitor() {
+	f.startOnce.Do(func() {
+		go func() {
+			t := time.NewTicker(time.Minute)
+			defer t.Stop()
+			for {
+				select {
+				case <-f.stop:
+					return
+				case <-t.C:
+					f.sweep()
+				}
+			}
+		}()
+	})
+}
+
+// sweep 清扫目录下已过期的会话文件。损坏文件（非法 JSON）也一并丢弃。
+func (f *File) sweep() {
+	entries, err := os.ReadDir(f.dir)
+	if err != nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sess") {
+			continue
+		}
+		path := filepath.Join(f.dir, e.Name())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var fd fileData
+		if err := decodeJSON(raw, &fd); err != nil {
+			_ = os.Remove(path)
+			continue
+		}
+		if fd.Expire > 0 && now > fd.Expire {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 func (f *File) path(id string) (string, error) {
@@ -75,6 +127,7 @@ func (f *File) Read(_ context.Context, id string) (map[string]any, error) {
 
 // Write 写入会话。
 func (f *File) Write(_ context.Context, id string, data map[string]any, ttl time.Duration) error {
+	f.startJanitor()
 	path, err := f.path(id)
 	if err != nil {
 		return err
@@ -91,7 +144,8 @@ func (f *File) Write(_ context.Context, id string, data map[string]any, ttl time
 	}
 
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	// 0600：会话内容含登录态（uid 等），同机其他用户不应可读
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -109,8 +163,15 @@ func (f *File) Destroy(_ context.Context, id string) error {
 	return nil
 }
 
-// Close 释放资源。
-func (f *File) Close() error { return nil }
+// Close 释放资源：停止后台清扫。
+func (f *File) Close() error {
+	select {
+	case <-f.stop:
+	default:
+		close(f.stop)
+	}
+	return nil
+}
 
 // ── Redis 驱动 ──────────────────────────────────────────────────────
 

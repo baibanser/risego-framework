@@ -16,12 +16,18 @@ import (
 // ── 内存驱动 ────────────────────────────────────────────────────────
 
 type memItem struct {
-	tag    string
-	data   []byte
-	expire time.Time
+	tag     string
+	data    []byte
+	expire  time.Time
+	decoded any // 首次 Get 解码后驻留；标量不可变，map/slice 由调用方约定只读
 }
 
 // Memory 是进程内缓存。多实例部署时不共享，适合开发和单机场景。
+//
+// Get 会把首次解码的结果驻留在条目里（memItem.decoded）：此前每次命中
+// 都要走一遍 JSON 解码，热缓存的 CPU 开销翻倍还产生大量 GC 垃圾。
+// 注意语义差异：驻留后多次 Get 返回同一引用（file/redis 驱动每次
+// 都是新鲜解码）——调用方应把取回的值当只读，改动会被下一次 Get 看见。
 type Memory struct {
 	mu        sync.RWMutex
 	data      map[string]memItem
@@ -77,6 +83,10 @@ func (m *Memory) Get(_ context.Context, key string) (any, bool, error) {
 		return nil, false, nil
 	}
 
+	if item.decoded != nil {
+		return item.decoded, true, nil
+	}
+
 	// 与 file / redis 驱动走同一条编解码路径：
 	// 否则同一个值在内存驱动下是结构体、在 redis 下是 map，
 	// 换驱动就会踩类型断言的坑。
@@ -84,6 +94,15 @@ func (m *Memory) Get(_ context.Context, key string) (any, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+
+	// 解码结果驻留：decode 对标量每次都是新值（无共享风险），
+	// 对 map/slice 则共享引用（见类型注释的只读约定）。
+	m.mu.Lock()
+	if cur, still := m.data[key]; still && cur.expire.Equal(item.expire) {
+		cur.decoded = v
+		m.data[key] = cur
+	}
+	m.mu.Unlock()
 	return v, true, nil
 }
 
@@ -184,7 +203,7 @@ func NewFile(dir string) (*File, error) {
 	if dir == "" {
 		dir = "runtime/cache"
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("cache: create dir: %w", err)
 	}
 	return &File{dir: dir}, nil
@@ -242,8 +261,9 @@ func (f *File) Set(_ context.Context, key string, value any, ttl time.Duration) 
 	}
 
 	// 先写临时文件再原子重命名，避免读到半个文件
+	// 0600：缓存内容可能含业务敏感数据，同机其他用户不应可读
 	tmp := f.path(key) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, f.path(key))

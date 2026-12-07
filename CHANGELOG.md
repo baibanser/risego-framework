@@ -7,6 +7,17 @@
 
 ### Breaking Changes
 
+- **签名 Cookie 的 MAC 输入加入 Cookie 名**：此前签名的 payload 是 `value|ts`，
+  不含 Cookie 名——同一 Jar 下低敏 Cookie 的签名值可移植到高敏 Cookie 名上
+  仍然验签通过（签名移植）。现 payload 为 `name|value|ts`，**已签发的旧
+  Cookie 全部验签失败**；影响温和：用户重新访问时服务端会重签重发。
+  迁移：依赖旧签名 Cookie 持久登录的业务，升级后会话需重新建立。
+- **内存缓存驱动多次 Get 返回同一引用**：解码结果现驻留在条目里（首次
+  Get 解码，之后直接返回缓存值，不再每次 JSON 解码）——热缓存 CPU 开销
+  显著下降，但 file/redis 驱动每次都是新鲜解码。调用方应把取回的值当
+  只读，对返回 map/slice 的原地修改会被下一次 Get 看见（此前每次 Get
+  都是独立副本）。标量类型无差异。
+
 - **`WithDebug` 从"空承诺"变成真覆盖**：此前 `Boot` 用 `cfg.Bool("app.debug", o.debug)`
   读取，配置里存在 `app.debug` 键时选项被静默忽略，与文档"覆盖配置"相反。
   现用 `debugSet` 标记区分「未调用 WithDebug」与「显式设成 false」，调用过即以
@@ -22,6 +33,25 @@
   新增的 `WhereColumnRaw`（可信输入逃生口）。
 
 ### 新增
+
+- **HTTP Server 超时可配置**：`Run` 此前只设 `ReadHeaderTimeout`，慢速读
+  body、挂死连接与空闲连接不受保护（slowloris 变体攻击面）。现默认开启
+  `ReadTimeout=30s` / `WriteTimeout=60s` / `IdleTimeout=120s` /
+  `MaxHeaderBytes`，可经 `app.server_read_timeout` / `app.server_write_timeout`
+  / `app.server_idle_timeout` / `app.server_max_header_bytes` 覆盖。
+- **`Session.Regenerate()` 会话 ID 轮换**：登录成功、提权、改密码后调用，
+  数据保留、换新 ID；旧记录在 Commit 时销毁，客户端收到新 Cookie——
+  会话固定的标准防线（此前框架无任何 ID 轮换能力）。
+- **会话存储防 DoS**：csrf 中间件对无 Cookie 请求惰性建会话 + 每请求
+  commit，匿名请求可在 TTL 窗口内打爆存储。内存驱动新增条目上限
+  （默认 100k，`session.max_entries` 可调），满载先清过期、再按过期时间
+  驱逐；文件驱动新增后台 janitor（每分钟清扫过期 .sess 文件，与内存
+  驱动行为对齐）。
+- **签名 Cookie 时效校验 `cookie.Options.MaxAge`**：>0 时 verify 校验签名
+  内时间戳，超龄判负，防「签名泄露后永久重放」；默认 0 不校验（向后兼容）。
+- **上传内容嗅探 `upload.AllowMime`**：读文件头 512 字节用
+  `http.DetectContentType` 校验真实类型，与扩展名白名单互补——防改后缀
+  把 HTML/脚本伪装成图片上传（静态托管下即存储型 XSS）。
 
 - **基准回归门禁 `scripts/bench-check.sh`**（架构评审 AR7）：热路径基准
   （调度/路由匹配/ServeHTTP）`-count=5` 取最小 ns/op，对照
@@ -98,6 +128,15 @@
   crypto/rand.Read 自 Go 1.24 起不返回错误（失败即 panic），避免后人误判为漏处理。
 
 ### 修复
+
+- **框架级 panic 兜底**：handler/中间件 panic 此前穿透到 net/http——客户端
+  拿到连接重置、会话不落盘、错误渲染器接不到。现 `serve` 内 recover：
+  记日志（含栈）、提交会话、未开写时渲染统一 500 页；`panic(Abort(...))`
+  映射出对应状态码。响应已开写时只记日志，避免 superfluous WriteHeader。
+- **会话与缓存文件权限收紧**：会话文件 0644→0600、目录 0755→0700（缓存
+  文件驱动同此）。会话内容含登录态，同机其他用户此前可读。
+- **`paginate.Links` 去掉 O(lastPage) 遍历**：候选页排序合并代替从 1 循环
+  到最后一页——total 千万条、size=1 时此前是一次百万次循环。
 
 依据 `docs/risego-review-v1.0.md` 审查报告（全部 5 个 Blocker 与 13 项建议核实为真）：
 

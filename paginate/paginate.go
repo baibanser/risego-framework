@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -108,6 +109,9 @@ func (p *Page[T]) URL(page int) string {
 }
 
 // Links 生成分页条目：首尾页 + 当前页前后两页，中间用省略号。
+//
+// 候选页来自一个小集合（首尾页 + 当前页 ±2），排序后合并——
+// 不从 1 遍历到 last：total 千万条、size=1 时那是一次百万次循环。
 func (p *Page[T]) Links() []Link {
 	last := p.LastPage()
 
@@ -119,11 +123,10 @@ func (p *Page[T]) Links() []Link {
 	}
 
 	pages := make([]int, 0, len(set))
-	for i := 1; i <= last; i++ {
-		if set[i] {
-			pages = append(pages, i)
-		}
+	for i := range set {
+		pages = append(pages, i)
 	}
+	sort.Ints(pages)
 
 	links := make([]Link, 0, len(pages)+2)
 	links = append(links, Link{

@@ -186,3 +186,73 @@ func TestNumbersKeepIntegerType(t *testing.T) {
 		t.Fatalf("ratio 应为 float64，实际 %T", s2.Get("ratio"))
 	}
 }
+
+// Regenerate 应保留数据、换新 ID，并在 Commit 时销毁旧记录。
+func TestRegenerateRotatesID(t *testing.T) {
+	ctx := context.Background()
+	store := session.NewMemory()
+	m := session.NewManager(store)
+
+	s, _ := m.Load(ctx, "")
+	s.Set("uid", 1)
+	if err := s.Commit(ctx, httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil)); err != nil {
+		t.Fatal(err)
+	}
+	oldID := s.ID()
+
+	// 模拟下一次请求：带旧 Cookie 加载，登录成功后轮换
+	s2, _ := m.Load(ctx, oldID)
+	if s2.ID() != oldID {
+		t.Fatal("应按旧 ID 加载出同一会话")
+	}
+	s2.Regenerate()
+	if s2.ID() == oldID {
+		t.Fatal("轮换后应产生新 ID")
+	}
+	if _, ok := s2.Get("uid").(int64); ok {
+		t.Fatalf("memory 驱动不经过 JSON，类型应原样保留 int，实际 %T", s2.Get("uid"))
+	}
+
+	w := httptest.NewRecorder()
+	if err := s2.Commit(ctx, w, httptest.NewRequest(http.MethodGet, "/", nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 旧 ID 必须已失效
+	got, err := store.Read(ctx, oldID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != nil {
+		t.Fatal("旧会话记录应在 Commit 时销毁")
+	}
+	// 新 ID 可加载，且 Cookie 值为新 ID
+	if _, err := m.Load(ctx, s2.ID()); err != nil {
+		t.Fatal(err)
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Value != s2.ID() {
+		t.Fatalf("应下发新 ID 的 Cookie: %#v", cookies)
+	}
+}
+
+// 内存会话存储应在达到上限时驱逐，而不是无限增长。
+func TestMemoryMaxEntriesEviction(t *testing.T) {
+	ctx := context.Background()
+	store := session.NewMemory()
+	store.SetMaxEntries(5)
+
+	m := session.NewManager(store, func(o *session.Options) { o.TTL = time.Minute })
+	for i := 0; i < 20; i++ {
+		s, _ := m.Load(ctx, "")
+		s.Set("i", i)
+		if err := s.Commit(ctx, httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 条目数不得突破上限
+	if n := store.LenForTest(); n > 5 {
+		t.Fatalf("条目数应 ≤ 5，实际 %d", n)
+	}
+}

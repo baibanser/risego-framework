@@ -29,6 +29,10 @@
 | `app.env` | string | `local` | `local` / `production`；`production` 下配置写 `debug: true` 会拒绝启动，仅 `rise.WithDebug(true)` 可显式放行 |
 | `app.debug` | bool | `true` | 调试模式：错误页带堆栈、模板热更新。`rise.WithDebug(v)` 显式覆盖此键（含生产环境 opt-in） |
 | `app.addr` | string | 空 → `Run()` 兜底 `0.0.0.0:8000` | HTTP 监听地址；脚手架 yaml 显式写 `127.0.0.1:8000` |
+| `app.server_read_timeout` | duration | `30s` | HTTP Server 读超时（含 body）；显式设 0 关闭 |
+| `app.server_write_timeout` | duration | `60s` | HTTP Server 写超时；显式设 0 关闭 |
+| `app.server_idle_timeout` | duration | `120s` | 空闲连接超时；显式设 0 关闭 |
+| `app.server_max_header_bytes` | int | `http.DefaultMaxHeaderBytes`（1MB） | 请求头大小上限 |
 | `app.key` | string | 空 | Cookie 签名密钥（HMAC-SHA256）。环境变量 `APP_KEY` 兜底。≥32 字节才允许签名，未配置则不签名并告警 |
 | `app.trace` | bool | `false` | 底部 Trace 面板：true 且 debug 时 Boot 自动挂载（需 blank import trace 包） |
 | `app.url_html_suffix` | string/bool | `"html"` | 伪静态后缀三态：`"html"`（可 `"html|shtml"`）只认指定后缀；`""` 任意后缀；`false` 禁止伪静态 |
@@ -93,6 +97,7 @@
 | `session.cookie` | string | `RISE_SESSION` | 会话 Cookie 名 |
 | `session.path` | string | `/` | 会话 Cookie 路径 |
 | `session.secure` | bool | `false` | Secure 标记（HTTPS 站点开） |
+| `session.max_entries` | int | `100000`（`session.DefaultMaxEntries`） | memory 驱动条目上限：满载先清过期、再按过期时间驱逐最早到期条目，防匿名请求堆积会话打爆内存；显式设 0 表示不限制 |
 | `session.redis.*` | — | 同 cache.redis | redis 驱动连接参数；`db` 未设时回退 `cache.redis.db` |
 
 ## view — 模板

@@ -38,6 +38,10 @@ type Options struct {
 	SameSite http.SameSite
 	// HTTPOnly 默认 true——JS 读不到的 Cookie 大幅降低 XSS 窃取面。
 	HTTPOnly *bool
+	// MaxAge 是签名值的最大有效时长。>0 时 verify 会校验签名里的时间戳，
+	// 超龄签名判负——防「签名泄露后永久重放」。0 表示不校验（默认，
+	// 时效交给浏览器侧的 Cookie MaxAge）。过期重签由调用方负责。
+	MaxAge time.Duration
 }
 
 // Jar 是一组 Cookie 的读写器。并发安全（无状态）。
@@ -83,7 +87,7 @@ func Secure(on bool) Option {
 func (j *Jar) Value(w http.ResponseWriter, name, value string, opts ...Option) {
 	ck := &http.Cookie{
 		Name:     name,
-		Value:    j.sign(value),
+		Value:    j.sign(name, value),
 		Path:     j.opt.Path,
 		Domain:   j.opt.Domain,
 		Secure:   j.opt.Secure,
@@ -113,7 +117,7 @@ func (j *Jar) Get(r *http.Request, name string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return j.verify(ck.Value)
+	return j.verify(name, ck.Value)
 }
 
 // Delete 删除 Cookie（对应 TP 的 cookie('name', null)）。
@@ -133,20 +137,21 @@ func (j *Jar) Delete(w http.ResponseWriter, name string) {
 
 // sign 生成 `base64(value)|timestamp|signature`。
 //
-// 格式里带时间戳是为了将来能加过期校验；现在只参与签名，
-// 不做时效限制（时效交给 Cookie 的 MaxAge，浏览器负责）。
-func (j *Jar) sign(value string) string {
+// MAC 的输入包含 Cookie 名：签名不绑名的话，低敏 Cookie 的签名值
+// 可以原样移植到高敏 Cookie 名上仍然验签通过（签名移植）。
+// 时间戳参与签名，Options.MaxAge > 0 时在 verify 里校验时效。
+func (j *Jar) sign(name, value string) string {
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(value))
 	if len(j.opt.Secret) == 0 {
 		return encoded // 未配置密钥：不签名
 	}
 	ts := strconv.FormatInt(time.Now().Unix(), 36)
-	payload := encoded + "|" + ts
-	return payload + "|" + j.mac(payload)
+	payload := name + "|" + encoded + "|" + ts
+	return encoded + "|" + ts + "|" + j.mac(payload)
 }
 
 // verify 校验并解出原值。
-func (j *Jar) verify(raw string) (string, bool) {
+func (j *Jar) verify(name, raw string) (string, bool) {
 	if len(j.opt.Secret) == 0 {
 		// 未配置密钥：整体视为未签名，直接解 base64
 		b, err := base64.RawURLEncoding.DecodeString(raw)
@@ -160,12 +165,20 @@ func (j *Jar) verify(raw string) (string, bool) {
 	if len(parts) != 3 {
 		return "", false
 	}
-	payload := parts[0] + "|" + parts[1]
+	payload := name + "|" + parts[0] + "|" + parts[1]
 	expected := j.mac(payload)
 	// 常量时间比较：普通 == 会在第一个不同字节处返回，
 	// 攻击者可以用耗时差异逐字节猜出签名。
 	if subtle.ConstantTimeCompare([]byte(expected), []byte(parts[2])) != 1 {
 		return "", false
+	}
+
+	// 签名时效：ts 是 base36 Unix 秒
+	if j.opt.MaxAge > 0 {
+		ts, err := strconv.ParseInt(parts[1], 36, 64)
+		if err != nil || time.Now().Unix()-ts > int64(j.opt.MaxAge.Seconds()) {
+			return "", false
+		}
 	}
 
 	b, err := base64.RawURLEncoding.DecodeString(parts[0])

@@ -1,6 +1,7 @@
 package rise
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -356,11 +358,44 @@ func (a *App) SetErrorRenderer(r ErrorRenderer) {
 	}
 }
 
+// writeTracker 记录响应是否已开写，供 panic 兜底判断「还能不能补 500 页」。
+// 纯透传，不改变任何写出语义；Flush/Hijack 做条件转发，保住类型断言链。
+type writeTracker struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (t *writeTracker) WriteHeader(code int) {
+	t.wrote = true
+	t.ResponseWriter.WriteHeader(code)
+}
+
+func (t *writeTracker) Write(p []byte) (int, error) {
+	t.wrote = true
+	return t.ResponseWriter.Write(p)
+}
+
+func (t *writeTracker) Flush() {
+	if f, ok := t.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (t *writeTracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := t.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, errors.New("rise: underlying ResponseWriter does not support Hijack")
+}
+
 // ServeHTTP 实现 http.Handler。
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := a.pool.Get().(*Context)
 	c.reset(w, r)
 	c.app = a
+	// 记录写出状态的透传包装：中间件再怎么替换 c.Writer，最底层
+	// 的「是否已开写」永远可查（panic 兜底需要这个判断）。
+	c.Writer = &writeTracker{ResponseWriter: w}
 	defer func() {
 		c.reset(nil, nil)
 		a.pool.Put(c)
@@ -458,6 +493,31 @@ func (a *App) serve(c *Context, w http.ResponseWriter, r *http.Request, h Handle
 	var flushErr error
 	defer func() { runResponseFlusher(c, flushErr) }()
 	// 注意：flushErr 在每条出错路径上都会被赋值（见下面的 flushErr = err）。
+
+	// panic 兜底：声明在 flusher 之后（LIFO 后声明先执行），恢复发生在
+	// 收尾之前，500 页才能经缓冲链正常写出。此前 panic 会穿透到 net/http——
+	// 客户端拿到连接重置、会话不落盘、错误渲染器完全接不到。
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		var perr error
+		if e, ok := rec.(error); ok {
+			perr = e // panic(Abort(...)) 场景：StatusOf 能映射出正确状态码
+		} else {
+			perr = fmt.Errorf("panic: %v", rec)
+		}
+		a.Log().Error("panic recovered", "err", perr, "method", r.Method, "path", r.URL.Path, "stack", string(debug.Stack()))
+		a.commitSession(c)
+		if tw, ok := c.Writer.(*writeTracker); !ok || tw.wrote {
+			// 响应已开写（流式输出中途 panic）：无法再补 500 页，只能记日志。
+			// 不渲染是为了避免 "superfluous WriteHeader" 污染日志。
+			return
+		}
+		flushErr = perr
+		a.errs.Render(c, perr)
+	}()
 
 	// app_begin：路由已匹配，请求参数可用。监听器出错时走统一错误处理，
 	// 不再执行 handler——与 ThinkPHP 的 Hook::listen('app_begin') 行为一致。
@@ -778,10 +838,22 @@ func (a *App) Run(addr ...string) error {
 		listen = v
 	}
 
+	// Server 超时默认值：只设 ReadHeaderTimeout 会让慢速读 body、
+	// 挂死连接、空闲连接长期占住 fd——这些正是 slowloris 变体的攻击面。
+	// 四项全部可经 app.server_* 覆盖；取 0（显式配置为 0）表示关闭该项超时。
+	readTimeout := a.Config().Duration("app.server_read_timeout", 30*time.Second)
+	writeTimeout := a.Config().Duration("app.server_write_timeout", 60*time.Second)
+	idleTimeout := a.Config().Duration("app.server_idle_timeout", 120*time.Second)
+	maxHeaderBytes := a.Config().Int("app.server_max_header_bytes", http.DefaultMaxHeaderBytes)
+
 	srv := &http.Server{
 		Addr:              listen,
 		Handler:           a,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 
 	done := make(chan struct{})

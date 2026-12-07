@@ -75,6 +75,7 @@ type Option func(*saveOptions)
 
 type saveOptions struct {
 	allowExt    []string
+	allowMime   []string
 	maxSize     int64
 	noOverwrite bool
 }
@@ -84,6 +85,22 @@ func AllowExt(exts ...string) Option {
 	return func(o *saveOptions) {
 		for _, e := range exts {
 			o.allowExt = append(o.allowExt, strings.ToLower(e))
+		}
+	}
+}
+
+// AllowMime 按「内容嗅探出的 MIME」限制文件类型，如 "image/jpeg", "image/png"。
+//
+// 扩展名由客户端任意声明，改个后缀就能绕过 AllowExt——攻击者把 HTML
+// 或脚本伪装成 .jpg 上传，静态托管下就是存储型 XSS。本选项读文件头
+// 512 字节用 http.DetectContentType 嗅探真实类型，与扩展名校验互为补充
+// （两者都设置时须同时满足）。MIME 是嗅探值而非精确类型，如 SVG 会被
+// 识别为 "image/svg+xml"，Office 文档识别为 "application/octet-stream"——
+// 这类类型请走扩展名白名单。
+func AllowMime(types ...string) Option {
+	return func(o *saveOptions) {
+		for _, t := range types {
+			o.allowMime = append(o.allowMime, strings.ToLower(strings.TrimSpace(t)))
 		}
 	}
 }
@@ -116,6 +133,17 @@ func (f *File) Save(dir, name string, opts ...Option) (string, error) {
 	}
 	if len(o.allowExt) > 0 && !contains(o.allowExt, f.Ext()) {
 		return "", fmt.Errorf("upload: 不支持的文件类型 %s", f.Ext())
+	}
+
+	// 内容嗅探要在复制之前做，且嗅探后把读指针拨回开头
+	if len(o.allowMime) > 0 {
+		mime, err := f.sniffMime()
+		if err != nil {
+			return "", err
+		}
+		if !contains(o.allowMime, mime) {
+			return "", fmt.Errorf("upload: 文件内容 %s 与允许的类型不符", mime)
+		}
 	}
 
 	if name == "" {
@@ -156,6 +184,27 @@ func (f *File) Save(dir, name string, opts ...Option) (string, error) {
 		return "", err
 	}
 	return dst, nil
+}
+
+// sniffMime 读文件头 512 字节嗅探真实 MIME，读完把指针拨回开头。
+func (f *File) sniffMime() (string, error) {
+	src, err := f.header.Open()
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+
+	head := make([]byte, 512)
+	n, err := io.ReadFull(src, head)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return "", fmt.Errorf("upload: 读取文件头: %w", err)
+	}
+	if sk, ok := src.(io.Seeker); ok {
+		if _, err := sk.Seek(0, io.SeekStart); err != nil {
+			return "", fmt.Errorf("upload: 重置文件指针: %w", err)
+		}
+	}
+	return strings.ToLower(http.DetectContentType(head[:n])), nil
 }
 
 // sanitize 只保留文件名部分，去掉任何目录成分与空字节。

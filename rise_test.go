@@ -219,3 +219,34 @@ func TestGroupMiddleware(t *testing.T) {
 		t.Fatalf("分组外路由不应受影响: %d", w.Code)
 	}
 }
+
+// handler panic 应被框架兜住：客户端拿到统一 500，而不是连接重置；
+// panic 一个 HttpError 时应映射出它的状态码。
+func TestPanicRecovery(t *testing.T) {
+	app := rise.New()
+	app.Get("/boom", func(c *rise.Context) (any, error) {
+		panic("boom")
+	})
+	app.Get("/boom-abort", func(c *rise.Context) (any, error) {
+		panic(rise.Abort(418, "teapot"))
+	})
+
+	w := do(app, http.MethodGet, "/boom")
+	if w.Code != 500 {
+		t.Fatalf("panic 应兜底为 500，实际 %d", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "boom") {
+		t.Fatalf("500 页不应泄漏 panic 内容: %s", w.Body.String())
+	}
+
+	w = do(app, http.MethodGet, "/boom-abort")
+	if w.Code != 418 {
+		t.Fatalf("panic(HttpError) 应映射状态码，实际 %d", w.Code)
+	}
+
+	// panic 后进程仍能正常服务后续请求
+	w = do(app, http.MethodGet, "/boom")
+	if w.Code != 500 {
+		t.Fatalf("panic 后续请求应正常兜底: %d", w.Code)
+	}
+}

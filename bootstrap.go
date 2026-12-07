@@ -53,7 +53,12 @@ func buildSessions(cfg *config.Config, basePath string) (*session.Manager, error
 	var store session.Store
 	switch driver {
 	case "memory":
-		store = session.NewMemory()
+		m := session.NewMemory()
+		// 0 = 不限制；显式配置为 0 时交给调用方自己承担 DoS 风险
+		if n := cfg.Int("session.max_entries", session.DefaultMaxEntries); n > 0 {
+			m.SetMaxEntries(n)
+		}
+		store = m
 
 	case "", "file":
 		f, err := session.NewFile(resolveDir(basePath, cfg.String("session.dir", "runtime/session")))

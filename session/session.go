@@ -102,12 +102,13 @@ func (m *Manager) New() *Session {
 
 // Session 是一次会话。
 type Session struct {
-	m     *Manager
-	id    string
-	data  map[string]any
-	dirty bool
-	isNew bool
-	gone  bool // 已销毁
+	m        *Manager
+	id       string
+	oldID    string // 轮换前的旧 ID，Commit 时销毁其服务端记录
+	data     map[string]any
+	dirty    bool
+	isNew    bool
+	gone     bool // 已销毁
 }
 
 // ID 返回会话 ID。
@@ -147,10 +148,37 @@ func (s *Session) Destroy() {
 	s.gone = true
 }
 
+// Regenerate 轮换会话 ID，数据保留。登录成功、提权、改密码后调用——
+// 会话固定的标准防线：认证状态变化前后的两个会话 ID 不再有继承关系。
+//
+// 旧记录在 Commit 时销毁，客户端收到新 Cookie；轮换本身标记 dirty，
+// 保证本次请求必然落盘并重发 Cookie（即便数据一个键都没改）。
+func (s *Session) Regenerate() {
+	if s.gone {
+		return
+	}
+	// 新建会话（isNew）没有已落盘的旧记录，无需保留旧 ID；
+	// 只对「从存储里加载出来的」会话记旧 ID，且连着轮换两次只销毁第一个。
+	if !s.isNew && s.oldID == "" {
+		s.oldID = s.id
+	}
+	s.id = newID()
+	s.dirty = true
+}
+
 // Commit 把会话写回存储并同步 Cookie。
 //
 // 必须在写响应体之前调用，否则 Set-Cookie 不会生效。
 func (s *Session) Commit(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
+	// 轮换过的会话先销毁旧记录：新旧两个 ID 短暂并存的话，
+	// 旧 ID（可能已被攻击者预埋）仍然可用，轮换就失去意义。
+	if s.oldID != "" {
+		if err := s.m.store.Destroy(ctx, s.oldID); err != nil {
+			return err
+		}
+		s.oldID = ""
+	}
+
 	if s.gone {
 		if err := s.m.store.Destroy(ctx, s.id); err != nil {
 			return err
@@ -228,16 +256,35 @@ type memEntry struct {
 }
 
 // Memory 是进程内会话存储。重启即失效，适合开发与单机。
+//
+// 条目数有上限（MaxEntries，默认 100k）：csrf 中间件会对每个不带 Cookie
+// 的请求惰性建会话，serve() 又对每个请求 commitSession——没有上限的话，
+// 攻击者发无 Cookie 的 GET 就能在 TTL 窗口内打爆内存。达到上限时先清
+// 过期条目，仍满则按「过期时间最早」驱逐（等价于最久不活跃的会话）。
 type Memory struct {
-	mu        sync.RWMutex
-	data      map[string]memEntry
-	stop      chan struct{}
-	startOnce sync.Once
+	mu         sync.RWMutex
+	data       map[string]memEntry
+	stop       chan struct{}
+	startOnce  sync.Once
+	maxEntries int
 }
+
+// DefaultMaxEntries 是内存会话存储的默认条目上限。
+const DefaultMaxEntries = 100000
 
 // NewMemory 创建内存会话存储。
 func NewMemory() *Memory {
-	return &Memory{data: map[string]memEntry{}, stop: make(chan struct{})}
+	return &Memory{data: map[string]memEntry{}, stop: make(chan struct{}), maxEntries: DefaultMaxEntries}
+}
+
+// SetMaxEntries 设置条目上限（0 表示不限制）。须在首笔写入前调用。
+func (m *Memory) SetMaxEntries(n int) { m.maxEntries = n }
+
+// LenForTest 返回当前条目数（仅测试探针用）。
+func (m *Memory) LenForTest() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.data)
 }
 
 // startJanitor 低频清扫过期会话（每分钟一次），惰性启动：
@@ -295,7 +342,7 @@ func (m *Memory) Read(_ context.Context, id string) (map[string]any, error) {
 }
 
 // Write 写入会话数据。存副本——写入后调用方继续持有原 map 也不会
-// 与存储层产生共享。
+// 与存储层产生共享。条目数到达上限时先清过期，仍满则驱逐最久不活跃的条目。
 func (m *Memory) Write(_ context.Context, id string, data map[string]any, ttl time.Duration) error {
 	m.startJanitor()
 	var exp time.Time
@@ -304,8 +351,46 @@ func (m *Memory) Write(_ context.Context, id string, data map[string]any, ttl ti
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.maxEntries > 0 && len(m.data) >= m.maxEntries {
+		if _, exists := m.data[id]; !exists {
+			m.evictLocked()
+		}
+	}
+
 	m.data[id] = memEntry{data: maps.Clone(data), expire: exp}
 	return nil
+}
+
+// evictLocked 在锁内做驱逐：先清已过期条目，仍满则按过期时间升序
+// 驱逐最早到期的（TTL 固定时即「最久未续期」= 最不活跃的会话）。
+// 至少腾出一个空位，保证本次写入能落地。
+func (m *Memory) evictLocked() {
+	now := time.Now()
+	for id, e := range m.data {
+		if !e.expire.IsZero() && now.After(e.expire) {
+			delete(m.data, id)
+		}
+	}
+	if len(m.data) < m.maxEntries {
+		return
+	}
+
+	// 找过期时间最早的一批：逐条扫描取最小者，删到腾出空位为止。
+	// O(n) 每次驱逐，但只在满载时发生，且 min-scan 避免了堆的常驻开销。
+	for len(m.data) >= m.maxEntries {
+		victim := ""
+		var victimExp time.Time
+		for id, e := range m.data {
+			if victim == "" || e.expire.Before(victimExp) {
+				victim, victimExp = id, e.expire
+			}
+		}
+		if victim == "" {
+			return
+		}
+		delete(m.data, victim)
+	}
 }
 
 // Destroy 删除会话。
