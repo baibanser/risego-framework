@@ -65,6 +65,13 @@ func Create(dir string, o Options) error {
 			return nil
 		}
 
+		// 操作系统垃圾文件不进新项目：embed 是 all: 前缀，Finder 在
+		// skeleton 目录里留下的 .DS_Store 也会被打进二进制，这里兜底过滤。
+		base := filepath.Base(path)
+		if base == ".DS_Store" || base == "Thumbs.db" || base == "desktop.ini" {
+			return nil
+		}
+
 		rel := strings.TrimPrefix(path, "skeleton/")
 		destRel := strings.TrimSuffix(rel, ".tmpl")
 		dest := filepath.Join(dir, filepath.FromSlash(destRel))

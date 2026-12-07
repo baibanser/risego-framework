@@ -145,3 +145,28 @@ func TestCamelSnake(t *testing.T) {
 		t.Fatalf("Snake 连续大写: %q", got)
 	}
 }
+
+// T9 回归：操作系统垃圾文件不得进新项目。embed 用 all: 前缀，
+// Finder 在 skeleton 目录留下的 .DS_Store 会被打进二进制；
+// 生成侧兜底过滤，双保险。
+func TestCreateSkipsJunkFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "demo")
+
+	if err := scaffold.Create(dir, scaffold.Options{Module: "demo"}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		switch info.Name() {
+		case ".DS_Store", "Thumbs.db", "desktop.ini":
+			t.Errorf("垃圾文件进了新项目: %s", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
