@@ -2,11 +2,15 @@ package trace_test
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/baibanser/risego-framework"
+	"github.com/baibanser/risego-framework/exception"
 	"github.com/baibanser/risego-framework/risetest"
 	"github.com/baibanser/risego-framework/trace"
 )
@@ -265,5 +269,60 @@ func TestStatusAndTimingInPanel(t *testing.T) {
 	}
 	if !strings.Contains(body, "/status") {
 		t.Fatalf("应显示请求路径: %s", body)
+	}
+}
+
+// ── T3 回归（审查 T-a/T-c）───────────────────────────────────────────
+
+// T-a 回归：下游 panic 时 flusher 注册（defer）仍要发生，
+// 缓冲的 HTML 500 页必须写出去，不得静默丢失。
+func TestPanicStillFlushesBufferedPage(t *testing.T) {
+	app := rise.New()
+	app.SetDebug(true)
+	app.SetErrorRenderer(&exception.Renderer{Debug: true})
+	app.Use(trace.Middleware(trace.Options{Enabled: true}))
+	app.Get("/boom", func(c *rise.Context) (any, error) {
+		panic("boom")
+	})
+
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/boom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode != 500 {
+		t.Fatalf("panic 后应返回 500，实际 %d（缓冲页丢失）", resp.StatusCode)
+	}
+	if !strings.Contains(string(body), "boom") {
+		t.Fatalf("错误页应包含错误信息: %q", body[:min(200, len(body))])
+	}
+}
+
+// T-c 回归：大 HTML（>2MB）中途转 passthrough 时已缓冲的
+// WriteHeader 必须透传，否则隐式 200 吞掉显式状态码。
+func TestLargeHTMLKeepsStatus(t *testing.T) {
+	app := rise.New()
+	app.Use(trace.Middleware(trace.Options{Enabled: true}))
+	app.Get("/big", func(c *rise.Context) (any, error) {
+		resp := rise.HTML(strings.Repeat("<html>x", 500*1024))
+		resp.SetStatus(201)
+		return resp, nil
+	})
+
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/big")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+
+	if resp.StatusCode != 201 {
+		t.Fatalf("大响应应保留 201，实际 %d", resp.StatusCode)
 	}
 }

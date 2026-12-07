@@ -171,3 +171,20 @@ EXPORTED=1
 		t.Fatalf("APP_ENV 未加载: %q", got)
 	}
 }
+
+// ── T3 回归（审查 C-B）───────────────────────────────────────────────
+
+// C-B 回归：JSON 配置里数字布尔（encoding/json 解析为 float64）
+// 不得双向失真——1 为真、0 为假。
+func TestBoolNumericValues(t *testing.T) {
+	c := config.New()
+	c.Merge(map[string]any{
+		"db": map[string]any{"ssl": float64(1), "debug": float64(0)},
+	})
+	if !c.Bool("db.ssl", false) {
+		t.Fatal("float64(1) 应为 true")
+	}
+	if c.Bool("db.debug", true) {
+		t.Fatal("float64(0) 应为 false（不得吃默认值）")
+	}
+}

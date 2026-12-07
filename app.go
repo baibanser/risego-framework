@@ -399,6 +399,31 @@ func (t *writeTracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return nil, nil, errors.New("rise: underlying ResponseWriter does not support Hijack")
 }
 
+// Unwrap 暴露底层 writer，让 writeTracker 在被中间件再包裹后仍可查
+// （http.ResponseController 约定；trace 的 responseRecorder 内嵌
+// ResponseWriter 接口，内层的 Unwrap 会自动提升）。
+func (t *writeTracker) Unwrap() http.ResponseWriter {
+	return t.ResponseWriter
+}
+
+// writeTrackerOf 沿包装链找最底层的 writeTracker。
+// 中间件（trace、reqcache…）替换 c.Writer 后，类型断言不再成立，
+// 必须解包——否则 panic 兜底会把「未知 writer」一律当作「已开写」，
+// 500 页根本不渲染，客户端只收到空 200。
+func writeTrackerOf(w http.ResponseWriter) *writeTracker {
+	for i := 0; i < 32 && w != nil; i++ { // 32 层上限防意外环
+		if tw, ok := w.(*writeTracker); ok {
+			return tw
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = u.Unwrap()
+	}
+	return nil
+}
+
 // ServeHTTP 实现 http.Handler。
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := a.pool.Get().(*Context)
@@ -530,7 +555,7 @@ func (a *App) serve(c *Context, w http.ResponseWriter, r *http.Request, h Handle
 		}
 		a.Log().Error("panic recovered", "err", perr, "method", r.Method, "path", r.URL.Path, "stack", string(debug.Stack()))
 		a.commitSession(c)
-		if tw, ok := c.Writer.(*writeTracker); !ok || tw.wrote {
+		if tw := writeTrackerOf(c.Writer); tw == nil || tw.wrote {
 			// 响应已开写（流式输出中途 panic）：无法再补 500 页，只能记日志。
 			// 不渲染是为了避免 "superfluous WriteHeader" 污染日志。
 			return

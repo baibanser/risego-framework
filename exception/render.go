@@ -109,12 +109,18 @@ func row(b *strings.Builder, k, v string) {
 }
 
 // cleanStack 去掉调试页自身的栈帧，让第一帧就是业务代码。
+// Go 栈的每个帧占两行（函数 + 文件位置），两行都要裁。
 func cleanStack(raw []byte) string {
 	lines := strings.Split(string(raw), "\n")
 	for i, l := range lines {
 		if strings.Contains(l, "exception.Renderer.Render") {
-			if i+1 < len(lines) {
-				return strings.Join(lines[i+1:], "\n")
+			// 跳过本帧的函数行与文件行（文件行以 tab 开头）
+			skip := i + 1
+			if skip < len(lines) && strings.HasPrefix(lines[skip], "\t") {
+				skip++
+			}
+			if skip < len(lines) {
+				return strings.Join(lines[skip:], "\n")
 			}
 			break
 		}

@@ -77,6 +77,24 @@
   默认路由。
 - **Abort 多参数静默丢弃（O）**：`Abort(404, "id=", 42)` 只取第一个
   参数。现按 fmt.Sprint 语义拼接全部参数。
+- **panic 兜底在中间件包缓冲 writer 时失效（P1）**：serve 的 panic
+  恢复用 `c.Writer.(*writeTracker)` 判断「响应是否已开写」——中间件
+  （trace 等）包一层缓冲后断言失败，一律按「已开写」跳过渲染，
+  客户端只收到空 200。现沿 Unwrap 链穿透包装层查找 writeTracker。
+- **trace 面板 flusher 注册时机（P1）**：注册在 next() 之后，下游
+  panic 时注册行被跳过，缓冲的错误页永远写不出去。现改为 defer
+  注册——栈展开时也会执行，FIFO 收尾顺序不变。
+- **trace 大 HTML 响应状态码丢失（P2）**：缓冲超 2MB 转 passthrough
+  时 WriteHeader 未透传，底层第一次 Write 隐式按 200 发头，显式
+  201/302 全部丢失。现转直通前先透传已缓冲的状态码。
+- **once 通配监听器触发后不移除（P2）**：Fire("user.login") 命中
+  注册在 "user.*" 的 once 监听器后按触发名查表移除（查不到），
+  监听器永远留在表中。现按注册名移除。
+- **config.Bool 数字布尔双向失真（P2）**：JSON 配置 `{"ssl": 1}`
+  解析为 float64，Bool 缺 float64/int64 分支——1 读成 default false、
+  0 读成 default true。现数字按 C 惯例（非 0 为真）解释。
+- **lang.Clone 与原实例并发读写竞态（P2）**：Clone 共享 packs 但
+  各持一把锁。现共享同一把 RWMutex，克隆实例上 Set 也是安全的。
 
 ## [0.4.0] - 2026-12-08
 

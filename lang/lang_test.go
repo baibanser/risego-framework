@@ -1,6 +1,7 @@
 package lang_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/baibanser/risego-framework/lang"
@@ -139,5 +140,33 @@ func TestHasAndLocales(t *testing.T) {
 	}
 	if got := tr.Locales(); len(got) != 2 || got[0] != "en" || got[1] != "zh-cn" {
 		t.Fatalf("Locales 结果不符: %v", got)
+	}
+}
+
+// ── T3 回归（审查 L1）────────────────────────────────────────────────
+
+// L1 回归：Clone 与原实例共享 packs 与锁——并发地对克隆实例 Set、
+// 对原实例 Get 不得产生数据竞态（-race 下本测试即护栏）。
+func TestCloneSharedLockConcurrent(t *testing.T) {
+	tr := lang.New()
+	if err := tr.LoadYAML("zh-cn", []byte("user:\n  hi: 你好\n")); err != nil {
+		t.Fatal(err)
+	}
+	clone := tr.Clone("zh-cn")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			clone.Set("zh-cn", "user.dyn", fmt.Sprint(i))
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		_ = tr.Get("user.hi")
+	}
+	<-done
+
+	if got := clone.Get("user.dyn"); got == "" {
+		t.Fatal("克隆实例应读到动态文案")
 	}
 }

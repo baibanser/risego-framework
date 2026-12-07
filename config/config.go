@@ -177,6 +177,10 @@ func (c *Config) Int(path string, def ...int) int {
 }
 
 // Bool 读取布尔值。
+//
+// 数字按 C 惯例解释：0 为假、非 0 为真——JSON 配置（`{"ssl": 1}`）
+// 经 encoding/json 解析后是 float64，缺这个分支的话双向失真
+// （1 读成 default false、0 读成 default true，审查 T3-C-B）。
 func (c *Config) Bool(path string, def ...bool) bool {
 	if v, ok := c.Get(path); ok {
 		switch x := v.(type) {
@@ -188,6 +192,10 @@ func (c *Config) Bool(path string, def ...bool) bool {
 				return b
 			}
 		case int:
+			return x != 0
+		case int64:
+			return x != 0
+		case float64:
 			return x != 0
 		}
 	}
@@ -204,6 +212,8 @@ func (c *Config) Float(path string, def ...float64) float64 {
 		case float64:
 			return x
 		case int:
+			return float64(x)
+		case int64:
 			return float64(x)
 		case string:
 			if f, err := strconv.ParseFloat(x, 64); err == nil {

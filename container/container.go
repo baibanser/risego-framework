@@ -124,6 +124,11 @@ func (c *Container) Has(name string) bool {
 // 循环依赖检测：早期实现用全局 resolving map，把「别人正在解析」
 // 误判成「自己在递归」，导致并发首次解析直接 panic。现在改用
 // context 传解析链——链天然按调用栈隔离，两种情形不会混淆。
+//
+// 运行期重绑定（审查 T3-CT1 登记，不改）：解析进行中 Bind/Set 同名
+// 服务时，进行中的解析者持有旧 slot，完成后会把旧工厂的实例写进
+// 缓存，压过新绑定。容器定位是启动期装配，重绑定不是支持的操作——
+// 需要换实现时新建容器再整体切换。
 func (c *Container) Resolve(name string) (any, bool) {
 	return c.ResolveContext(context.Background(), name)
 }

@@ -34,7 +34,10 @@ import (
 
 // Translator 是一个语言包集合：语言名 → 扁平 key → 文案。
 type Translator struct {
-	mu       sync.RWMutex
+	// mu 保护 packs。用指针是为了 Clone：克隆实例与原实例共享
+	// 同一份 packs，必须共享同一把锁——各持一把锁去读写同一张
+	// map 是数据竞态（审查 T3-L1）。
+	mu       *sync.RWMutex
 	locale   string // 当前语言（如 "zh-cn"）
 	fallback string // 找不到时回退的语言
 	packs    map[string]map[string]string
@@ -43,6 +46,7 @@ type Translator struct {
 // New 创建空的翻译器。
 func New() *Translator {
 	return &Translator{
+		mu:       &sync.RWMutex{},
 		locale:   "zh-cn",
 		fallback: "zh-cn",
 		packs:    map[string]map[string]string{},
@@ -199,11 +203,13 @@ func (t *Translator) Has(key string) bool {
 // Clone 返回一个共享语言包、但语言不同的视图。
 //
 // 用途：按请求的 Accept-Language 切语言时不污染共享实例。
-// 语言包是只读的（加载完成后不再修改），所以可以安全共享。
+// 语言包与锁都共享：克隆实例上再 Set/LoadYAML 也是安全的
+// （与原实例互斥地写同一张 map），克隆之间只差 locale/fallback。
 func (t *Translator) Clone(locale string) *Translator {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return &Translator{
+		mu:       t.mu,
 		locale:   normalize(locale),
 		fallback: t.fallback,
 		packs:    t.packs,
@@ -317,6 +323,11 @@ func flatten(prefix string, node any, out map[string]string) {
 }
 
 // replaceVars 替换 {name} 与 :name 两种占位符。
+//
+// 已知限制（审查 T3-L2 登记，不改）：:name 是裸子串替换，
+// 变量名存在前缀包含关系时可能误伤——如同时传 {n: "x", name: "y"}
+// 且文案含 ":name"，":n" 先替换会把文案破坏成 "xame"。
+// 规避方式：避免用互为前缀的变量名；{name} 形式无此问题。
 func replaceVars(msg string, vars map[string]any) string {
 	for k, v := range vars {
 		s := fmt.Sprint(v)

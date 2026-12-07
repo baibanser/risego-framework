@@ -215,22 +215,23 @@ func Middleware(opt Options) rise.Middleware {
 
 		// 只在需要时包 writer：它会把响应缓冲起来，
 		// 才能判断是不是 HTML、以及在哪插入面板。
+		// 不能把 c.Writer 恢复成原 writer：响应体是在中间件链返回之后
+		// 才由 serve() 写出的，恢复太早会让它绕过缓冲，面板就永远
+		// 拿不到内容。收尾时（FlushResponse）再恢复。
 		wrapped := &responseRecorder{ResponseWriter: c.Writer, col: col, opt: opt}
-		orig := c.Writer
 		c.Writer = wrapped
 
 		// 注意：这里只负责「装好」，不负责收尾。
 		// 响应体是由 serve() 在中间件链返回之后才写出的，
 		// 若在这里 finish，buffer 还是空的——面板会静默丢失。
 		// 收尾交给框架的 Flush 钩子（见 Flusher）。
-		err := next()
-
-		// 不能在这里把 c.Writer 恢复成 orig：响应体是在中间件链
-		// 返回之后才由 serve() 写出的，恢复太早会让它绕过缓冲，
-		// 面板就永远拿不到内容。收尾时（FlushResponse）再恢复。
-		_ = orig
-		c.OnResponseFlush(wrapped)
-		return err
+		//
+		// 注册必须用 defer：直接调用要等 next() 返回，一旦下游 panic，
+		// 注册行被跳过——缓冲的错误页（serve recover 后渲染进本缓冲）
+		// 就永远写不出去，客户端只收到空 200。defer 在栈展开时执行，
+		// 内层帧先展开先注册，FIFO 收尾顺序与正常流一致。
+		defer c.OnResponseFlush(wrapped)
+		return next()
 	}
 }
 
@@ -268,6 +269,13 @@ type responseRecorder struct {
 
 const maxBuffer = 2 << 20 // 2MB
 
+// Unwrap 让框架的 writeTrackerOf 能穿透本缓冲层找到最底层的
+// writeTracker（panic 兜底的「是否已开写」判断需要它）。
+// 内嵌的是接口类型，内层的 Unwrap 不会自动提升，必须显式转发。
+func (r *responseRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 func (r *responseRecorder) WriteHeader(code int) {
 	if r.wroteHeader || r.passthrough {
 		return
@@ -294,9 +302,19 @@ func (r *responseRecorder) Write(p []byte) (int, error) {
 		}
 	}
 
-	// 超过上限就转直通：先把已缓冲的写出去
+	// 超过上限就转直通：先把已缓冲的写出去。
+	// 注意 WriteHeader 必须在这里透传——缓冲模式下状态码一直被压着
+	// （要等确定是 HTML 才能决定要不要插面板），若此刻不补上，
+	// 底层第一次 Write 会隐式按 200 发头，显式状态码（201/302…）
+	// 全部丢失。finish 里还有一次兜底 WriteHeader，但真实 net/http
+	// 对迟到的调用只打 "superfluous" 日志、不会改已发出的头。
 	if r.buf.Len()+len(p) > maxBuffer {
 		r.passthrough = true
+		status := r.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		r.ResponseWriter.WriteHeader(status)
 		if _, err := r.ResponseWriter.Write(r.buf.Bytes()); err != nil {
 			return 0, err
 		}

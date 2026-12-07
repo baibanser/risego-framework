@@ -171,3 +171,33 @@ func TestFireEmptyName(t *testing.T) {
 		t.Fatal("空事件名应报错")
 	}
 }
+
+// ── T3 回归（审查 E1）────────────────────────────────────────────────
+
+// E1 回归：注册在通配名上的 once 监听器触发后必须按注册名移除，
+// 不能按触发名去精确桶里找（那里根本没有它）。
+func TestWildcardOnceRemoved(t *testing.T) {
+	b := event.New()
+	calls := 0
+	b.Listen("user.*", func(e *event.Event) error {
+		calls++
+		return nil
+	}, event.Once())
+
+	if err := b.Fire("user.login"); err != nil {
+		t.Fatalf("Fire 失败: %v", err)
+	}
+	if err := b.Fire("user.login"); err != nil {
+		t.Fatalf("第二次 Fire 失败: %v", err)
+	}
+
+	if calls != 1 {
+		t.Fatalf("once 监听器应只执行一次，实际 %d", calls)
+	}
+	if n := b.Count("user.login"); n != 0 {
+		t.Fatalf("触发后应从表中移除，残留 %d 条", n)
+	}
+	if b.Has("user.*") {
+		t.Fatal("通配桶应已清空")
+	}
+}

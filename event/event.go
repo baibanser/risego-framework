@@ -71,6 +71,11 @@ type listener struct {
 	once     bool
 	done     atomic.Bool
 	order    int // 注册顺序，用于同优先级稳定排序
+	// regName 是注册时的事件名。once 触发后按它移除——
+	// Fire("user.login") 命中注册在 "user.*" 的监听器时，
+	// 若按触发名查找会去翻 "user.login" 桶（不存在），监听器
+	// 永远留在表里（审查 T3-E1）。
+	regName string
 }
 
 // Bus 是事件总线。并发安全。
@@ -95,7 +100,7 @@ func (b *Bus) Listen(name string, fn Listener, opts ...ListenOption) *Bus {
 	if fn == nil {
 		return b
 	}
-	l := &listener{fn: fn}
+	l := &listener{fn: fn, regName: name}
 	for _, o := range opts {
 		o(l)
 	}
@@ -164,7 +169,7 @@ func (b *Bus) FireEvent(e *Event) error {
 			if !l.done.CompareAndSwap(false, true) {
 				continue
 			}
-			b.remove(e.Name, l)
+			b.remove(l.regName, l)
 		}
 		if err := l.fn(e); err != nil {
 			return err
