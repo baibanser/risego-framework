@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -107,13 +108,12 @@ func (c *Context) dispatch(success bool, msg, url string, data any, wait int) *R
 
 	// url 为空时给 TP 的默认语义：
 	//   成功 → 上一页（HTTP_REFERER）；失败 → 后退
-	if url == "" {
-		if success {
-			url = c.GetHeader("Referer")
-		} else {
-			url = ""
-		}
+	if url == "" && success {
+		url = c.GetHeader("Referer")
 	}
+	// Referer 来自请求头：任何能改它的环节都可能塞进 javascript:/data:。
+	// 统一过滤一次，页面跳转与 JSON 返回共用同一份判定。
+	url = safeJumpURL(url)
 
 	payload := map[string]any{
 		"code": code,
@@ -170,6 +170,30 @@ func strconvQuote(s string) string {
 		return `""`
 	}
 	return string(b)
+}
+
+// safeJumpURL 只放行相对地址与 http/https 绝对地址。
+//
+// 跳转目标最终写进 location.href。html/template 的上下文转义与 json.Marshal
+// 只处理"引号/换行"这类破坏字面量的问题，拦不住 "javascript:alert(1)"——
+// 它在 JS 字符串里完全合法，执行时才是脚本。只有 scheme 白名单能挡住。
+func safeJumpURL(u string) string {
+	if u == "" {
+		return ""
+	}
+	parsed, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	if parsed.Scheme == "" {
+		return u // 相对路径（含 "//host/path" 协议相对形式，不会执行脚本）
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return u
+	default:
+		return ""
+	}
 }
 
 // Success 操作成功跳转（对应 ThinkPHP 的 $this->success()）。

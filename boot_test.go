@@ -89,6 +89,86 @@ app:
 	}
 }
 
+// WithDebug(true) 覆盖配置里的 debug=false。
+func TestWithDebugOverridesConfig(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, `
+app:
+  env: local
+  debug: false
+`)
+
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(dir), rise.WithDebug(true)); err != nil {
+		t.Fatalf("Boot 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	if !app.IsDebug() {
+		t.Fatal("WithDebug(true) 应覆盖配置里的 debug=false")
+	}
+}
+
+// 显式 false 也必须覆盖配置——落回「零值兜底」就做不到这一点。
+func TestWithDebugFalseOverridesConfig(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, `
+app:
+  env: local
+  debug: true
+`)
+
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(dir), rise.WithDebug(false)); err != nil {
+		t.Fatalf("Boot 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	if app.IsDebug() {
+		t.Fatal("WithDebug(false) 应覆盖配置里的 debug=true")
+	}
+}
+
+// 生产环境：WithDebug 是显式 opt-in，放行（打 Warn 留痕）；配置里的 debug=true 仍拒绝。
+func TestWithDebugOptInAllowsProduction(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, `
+app:
+  env: production
+  debug: false
+`)
+
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(dir), rise.WithDebug(true)); err != nil {
+		t.Fatalf("生产环境显式 WithDebug(true) 应放行: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	if !app.IsDebug() {
+		t.Fatal("生产环境 WithDebug(true) 未生效")
+	}
+}
+
+// 生产环境 + 配置 debug=true + 显式 WithDebug(false)：按显式值关闭，不触发守卫。
+func TestWithDebugFalseClearsProductionGuard(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, `
+app:
+  env: production
+  debug: true
+`)
+
+	app := rise.New()
+	if err := app.Boot(rise.WithBasePath(dir), rise.WithDebug(false)); err != nil {
+		t.Fatalf("显式 WithDebug(false) 应覆盖配置并放行: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	if app.IsDebug() {
+		t.Fatal("WithDebug(false) 应关闭 debug")
+	}
+}
+
 // 没有 config 目录时也能启动（全部走默认值）。
 func TestBootWithoutConfig(t *testing.T) {
 	dir := t.TempDir()

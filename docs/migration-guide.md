@@ -58,7 +58,7 @@ func main() {
 | TP | RiseGo | 说明 |
 |---|---|---|
 | 多入口（`index.php` / `admin.php`） | 单入口 `main.go` | 模块靠路由前缀区分，见 2.2 |
-| `app_debug` | `app.debug` 配置 | 生产环境为 false 时调试页自动关闭，**强制** |
+| `app_debug` | `app.debug` 配置 | 生产环境配置写 true 会拒绝启动；`rise.WithDebug(true)` 可显式放行（启动 Warn 留痕） |
 | `APP_ENV` | `app.env` | |
 | `Config::get('app.name')` | `app.Config().String("app.name")` | |
 | 应用初始化 `app_init` 钩子 | `Boot()` 内的装配步骤 | 无钩子，改为显式调用 |
@@ -348,6 +348,11 @@ conn, err := ctx.DB()
 rows, err := db.Table(conn, "user").Where("status", 1).Order("id desc").Limit(10).Select()
 ```
 
+> **排序字段不是值参数**：`Order` 收的是 SQL 片段（允许 `count(*) desc` 这类表达式），
+> 会直接拼进 SQL，不走占位符绑定。TP 里常见的 `order($request->param('sort'))`
+> 迁过来必须先映射白名单，或直接用 `OrderSafe`——它只接受 `col` / `tbl.col` 与
+> asc/desc，非法输入在执行时报错，不会悄悄拼进去。
+
 **查询链几乎照抄**——这是 L0 最大的一块：
 
 | TP | RiseGo |
@@ -362,6 +367,7 @@ rows, err := db.Table(conn, "user").Where("status", 1).Order("id desc").Limit(10
 | `whereRaw()` | `WhereRaw()` |
 | `whereXor()` | `WhereXor()`（PG 无语句级 XOR 关键字，自动展开为布尔等价式） |
 | `where('score', 'exp', Db::raw('score + 1'))` | `WhereRaw("score = score + 1")`（**刻意不收录 `exp`**：表达式字符串绕过参数绑定，`WhereRaw` 语义更明确；运算符别名表里也没有 `exp`，传了会在执行时报错而不是静默丢条件） |
+| `whereColumn('a', 'op', 'b')` | `WhereColumn("a", "op", "b")`——op 走白名单（基础比较、LIKE 族、PG 的 `@>`/`<@`/`&&`/`~` 族/`@@`/`%`/`OVERLAPS`/`IS [NOT] DISTINCT FROM` 等，完整清单见 `db` 包文档）；不在白名单的自定义操作符用 `WhereColumnRaw`（可信输入，严禁来自用户数据） |
 | 闭包分组 | `WhereGroup(func(c *db.Cond) { ... })` |
 | `field('id,name')` | `Field("id", "name")` |
 | `order('id desc')` | `Order("id desc")` |

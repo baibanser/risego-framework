@@ -215,6 +215,7 @@ func validID(id string) bool {
 
 func newID() string {
 	var b [idLength / 2]byte
+	// crypto/rand.Read 自 Go 1.24 起不返回错误（失败直接 panic），故忽略返回。
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }

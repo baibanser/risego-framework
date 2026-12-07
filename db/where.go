@@ -73,6 +73,65 @@ func normalizeOp(op string) (string, error) {
 	return v, nil
 }
 
+// columnOpAlias 是字段对字段比较（WhereColumn）的白名单。与 opAlias 分开维护：
+// 值比较专用的 IN/BETWEEN/NULL 等在两列之间语义不成立，不得混入。
+//
+// 除基础比较符外，定点收录以下几类——它们都是完整 token 的精确匹配，
+// 进白名单不存在拼接面；无法枚举的操作符（自定义 extensions、~~ 等）
+// 请显式走 WhereColumnRaw：
+//
+//   - LIKE 族（含别名）：另一列作为模式，如 code LIKE pattern_col
+//   - PG 正则：~ / !~ / ~* / !~*
+//   - PG 全文检索与相似度：@@（tsvector @@ tsquery）、%（pg_trgm）
+//   - PG 区间重叠：OVERLAPS（valid_from OVERLAPS valid_until）
+//   - SIMILAR TO / NOT SIMILAR TO：SQL 标准正则
+//   - <=>：MySQL null 安全等号（服务 grammar/mysql 的 SQL 生成）
+//   - @> / <@ / && / IS [NOT] DISTINCT FROM：数组/jsonb/行比较
+var columnOpAlias = map[string]string{
+	"=":                    "=",
+	"eq":                   "=",
+	"<>":                   "<>",
+	"neq":                  "<>",
+	"!=":                   "<>",
+	">":                    ">",
+	"gt":                   ">",
+	">=":                   ">=",
+	"egt":                  ">=",
+	"<":                    "<",
+	"lt":                   "<",
+	"<=":                   "<=",
+	"elt":                  "<=",
+	"like":                 "LIKE",
+	"not like":             "NOT LIKE",
+	"notlike":              "NOT LIKE",
+	"ilike":                "ILIKE",
+	"not ilike":            "NOT ILIKE",
+	"notilike":             "NOT ILIKE",
+	"similar to":           "SIMILAR TO",
+	"not similar to":       "NOT SIMILAR TO",
+	"~":                    "~",
+	"!~":                   "!~",
+	"~*":                   "~*",
+	"!~*":                  "!~*",
+	"@@":                   "@@",
+	"%":                    "%",
+	"overlaps":             "OVERLAPS",
+	"@>":                   "@>",
+	"<@":                   "<@",
+	"&&":                   "&&",
+	"<=>":                  "<=>",
+	"is distinct from":     "IS DISTINCT FROM",
+	"is not distinct from": "IS NOT DISTINCT FROM",
+}
+
+func normalizeColumnOp(op string) (string, error) {
+	v, ok := columnOpAlias[strings.ToLower(strings.TrimSpace(op))]
+	if !ok {
+		return "", fmt.Errorf("db: unsupported column operator %q（只接受白名单内的操作符：基础比较、LIKE 族、PG 定点收录，见 WhereColumn 文档；其余请用 WhereColumnRaw）", op)
+	}
+	return v, nil
+}
+
 // parseWhere 把 ThinkPHP 风格的变参解析成一个条件节点。
 //
 //	Where("id", 1)
@@ -290,8 +349,26 @@ func (c *Cond) WhereBetween(field string, from, to any) *Cond {
 	return c
 }
 
-// WhereColumn 追加字段比较。
+// WhereColumn 追加字段比较。op 走白名单（见 columnOpAlias），
+// 校验失败记入分组错误、执行时抛出——不静默丢条件。
 func (c *Cond) WhereColumn(a, op, b string) *Cond {
+	norm, err := normalizeColumnOp(op)
+	if err != nil {
+		if c.err == nil {
+			c.err = err
+		}
+		return c
+	}
+	c.exprs = append(c.exprs, Expr{Logic: "AND", Kind: KindColumn, Field: a, Op: norm, Raw: b})
+	return c
+}
+
+// WhereColumnRaw 追加字段比较，op 不做白名单校验，原样拼进 SQL。
+//
+// 逃生口：服务自定义操作符（extensions、~~ 等）这类无法枚举的场景。
+// op 属于可信输入（见包文档「标识符与值」），严禁来自用户数据；
+// 能用 WhereColumn 白名单覆盖的场景一律优先用 WhereColumn。
+func (c *Cond) WhereColumnRaw(a, op, b string) *Cond {
 	c.exprs = append(c.exprs, Expr{Logic: "AND", Kind: KindColumn, Field: a, Op: op, Raw: b})
 	return c
 }

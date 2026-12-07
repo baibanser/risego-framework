@@ -27,6 +27,22 @@
 //	*rise.Response        → 接管状态码与响应头
 //	nil, error            → 交给 ErrorRenderer
 //
+// # 并发模型
+//
+// 生命周期分两段，以 Run()（或把 App 交给 net/http 服务）为界：
+//
+//	boot 期（单线程）：Boot、Use、Get/Post/...、Miss、Alias、SetDebug、
+//	                    SetConfig、RegisterTraceFactory
+//	serve 期（只读）  ：上述 API 一律不得再调用
+//
+// 这些注册接口内部不加锁——注册期加锁只会给每次请求都增加一次原子读。
+// Serve 开始后继续注册路由/中间件，会与请求处理并发读写同一批字段，
+// 是货真价实的 data race（go test -race 可复现）；需要在运行期改变行为，
+// 请写进中间件，而不是改路由表。
+//
+// *Context 来自 sync.Pool，只在当次请求的 goroutine 内有效；跨 goroutine
+// 使用时必须自行拷贝需要的字段，不要在别的 goroutine 里继续读 *Context。
+//
 // # 与 ThinkPHP 的差异
 //
 // 三处必须改变思维方式的地方（详见 docs/migration-guide.md）：

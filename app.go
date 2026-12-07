@@ -98,11 +98,15 @@ type App struct {
 //
 // 为什么是注册而不是 root 直接 import trace：trace 依赖 rise.Context，
 // root 反向依赖会成环。这是 Go 生态的标准解法（同 database/sql 驱动注册）。
-var traceFactory func(*config.Config) Middleware
+// traceFactory 用原子指针存放：注册发生在前（init 期的 blank import），
+// Boot 读取在后，两者跨 goroutine 时裸变量会构成 data race。函数本身不可变，
+// 因此存指针即可，无需锁。
+var traceFactory atomic.Pointer[func(*config.Config) Middleware]
 
-// RegisterTraceFactory 注册 trace 面板的构造工厂。由 trace 包调用，业务代码不需要。
+// RegisterTraceFactory 注册 trace 面板的构造工厂。由 trace 包在 init 期调用
+// （应用侧 blank import 启用），业务代码不需要；Serve 开始后调用不保证生效。
 // 工厂拿到配置树，自行决定面板细节（如 database.log_sql 是否驱动 SQL 原文显示）。
-func RegisterTraceFactory(f func(*config.Config) Middleware) { traceFactory = f }
+func RegisterTraceFactory(f func(*config.Config) Middleware) { traceFactory.Store(&f) }
 
 // New 创建一个应用实例。
 func New() *App {
@@ -119,9 +123,16 @@ func New() *App {
 }
 
 // Use 注册全局中间件，按注册顺序执行。
+//
+// 仅限注册期调用（Boot 之后、Run 之前）。Serve 开始后再 Use 会与请求处理
+// 并发读写 a.mw，构成 data race——这里故意不加锁：注册期加锁只会给每个
+// 请求都增加一次原子读，而"运行期改中间件链"本身就不是支持的用法。
 func (a *App) Use(mw ...Middleware) { a.mw = append(a.mw, mw...) }
 
 // Get 注册 GET 路由。
+//
+// 与其他注册期 API（Use/Alias/Miss/SetDebug/SetConfig）一样，只能在 Serve
+// 开始前调用：路由表在请求期被并发读取，运行期注册构成 data race。
 func (a *App) Get(path string, h Handler) *Route { return a.add(http.MethodGet, path, h) }
 
 // Post 注册 POST 路由。
@@ -148,7 +159,7 @@ func (a *App) add(method, path string, h Handler) *Route {
 	return &Route{app: a, idx: len(a.routes) - 1}
 }
 
-// Miss 注册未命中时的兜底处理器。
+// Miss 注册未命中时的兜底处理器（仅注册期调用）。
 func (a *App) Miss(h Handler) { a.miss = h }
 
 // Handler 返回标准库 http.Handler。
@@ -173,13 +184,13 @@ func (a *App) Log() *log.Logger {
 	return a.log
 }
 
-// SetDebug 设置调试模式（测试与脚本装配用）。
+// SetDebug 设置调试模式（测试与脚本装配用）。仅注册期调用。
 func (a *App) SetDebug(v bool) *App {
 	a.debug = v
 	return a
 }
 
-// SetConfig 直接注入配置（跳过 Boot 的文件加载）。
+// SetConfig 直接注入配置（跳过 Boot 的文件加载）。仅注册期调用。
 func (a *App) SetConfig(c *config.Config) *App {
 	a.cfg = c
 	a.box.Set("config", c)
@@ -615,7 +626,14 @@ func (a *App) Boot(opts ...Option) error {
 	a.cfg = cfg
 
 	// 3. 调试开关（选项优先于配置）
-	a.debug = cfg.Bool("app.debug", o.debug)
+	//
+	// 必须靠 debugSet 区分「没调用 WithDebug」和「显式设成 false」：
+	// cfg.Bool 的默认值参数只在键缺失时兜底，单靠它无法表达"选项优先"。
+	if o.debugSet {
+		a.debug = o.debug
+	} else {
+		a.debug = cfg.Bool("app.debug")
+	}
 
 	// 4. 日志
 	logDir := o.logDir
@@ -653,8 +671,15 @@ func (a *App) Boot(opts ...Option) error {
 	a.box.Set("log", lg)
 
 	// 6. 生产环境禁止调试
+	//
+	// 配置里的 debug=true 一律拒绝启动——配置事故把堆栈页带上线是真实存在的
+	// 事故类型。WithDebug 是显式 opt-in：它的用途就是生产临时排查，因此放行，
+	// 但打 Warn 留痕——「谁在生产开了调试」必须能从日志里查回来。
 	if cfg.String("app.env", "local") == "production" && a.debug {
-		return fmt.Errorf("boot: app.debug must be false in production")
+		if !o.debugSet {
+			return fmt.Errorf("boot: app.debug must be false in production（临时排查请用 rise.WithDebug(true) 显式开启）")
+		}
+		lg.Warn("production 下通过 rise.WithDebug(true) 显式开启调试，排查完请立即移除——该选项会暴露内部错误细节")
 	}
 
 	// 7. 缓存与会话
@@ -720,14 +745,15 @@ func (a *App) Boot(opts ...Option) error {
 	// 中间件按注册顺序执行，这里先挂意味着 trace 在用户后续 Use 的
 	// 中间件（如请求缓存）外侧——面板才能拿到完整响应再追加内容。
 	if cfg.Bool("app.trace", false) {
+		tf := traceFactory.Load()
 		switch {
 		case !a.debug:
 			lg.Warn("app.trace 已开启，但仅 debug 模式生效（app.debug=false，面板未挂载）")
-		case traceFactory == nil:
+		case tf == nil:
 			lg.Warn("app.trace 已开启，但 trace 能力未启用——在 main.go 加一行：\n" +
 				"  import _ \"github.com/baibanser/risego-framework/trace\"")
 		default:
-			a.Use(traceFactory(cfg))
+			a.Use((*tf)(cfg))
 			lg.Info("trace panel enabled")
 		}
 	}
@@ -795,20 +821,24 @@ func (a *App) Run(addr ...string) error {
 }
 
 // Close 释放资源（数据库连接池、缓存、会话、日志文件句柄）。
+//
+// 某一项失败不中断后续关闭：Close 的职责是尽量释放，不是遇错即弃。
+// 全部错误用 errors.Join 聚合返回，调用方不会漏掉任何一处的释放失败。
 func (a *App) Close() error {
+	var errs []error
 	if a.dbConn != nil {
-		a.dbConn.Close()
+		a.dbConn.Close() // pgx.Conn.Close 无返回值：底层 pgxpool.Close 亦不返回错误
 	}
 	if a.cache != nil {
-		_ = a.cache.Close()
+		errs = append(errs, a.cache.Close())
 	}
 	if a.sessions != nil {
-		_ = a.sessions.Close()
+		errs = append(errs, a.sessions.Close())
 	}
 	if a.log != nil {
-		return a.log.Close()
+		errs = append(errs, a.log.Close())
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // ── 启动选项 ────────────────────────────────────────────────────────
@@ -819,6 +849,7 @@ type bootOptions struct {
 	envFile   string
 	logDir    string
 	debug     bool
+	debugSet  bool // WithDebug 是否被显式调用——区分「没设置」与「显式设成 false」
 	taglibs   []thinktpl.TagLib
 }
 
@@ -846,8 +877,14 @@ func WithLogDir(p string) Option {
 }
 
 // WithDebug 强制开启/关闭调试模式（覆盖配置）。
+//
+// 生产环境（app.env=production）默认拒绝 debug=true，只有本选项能显式放行，
+// 并在启动日志打 Warn 留痕——用于临时排查，排查完请移除。
 func WithDebug(v bool) Option {
-	return func(o *bootOptions) { o.debug = v }
+	return func(o *bootOptions) {
+		o.debug = v
+		o.debugSet = true
+	}
 }
 
 // WithTemplateTagLibs 注册自定义模板标签库（thinktpl.TagLib 的实现），
@@ -910,6 +947,8 @@ func (r *Route) Path() string { return r.app.routes[r.idx].Path }
 // 成环直接 panic（循环重定向是配置事故，等到线上 404 才发现太晚）。
 // target 是否真的注册了路由不在 Alias 的职责内：没注册就照常 404，
 // 不做「别名必须指向存在路由」的校验，允许先起别名后注册路由。
+//
+// 仅注册期调用：别名表在请求期被并发读取。
 func (a *App) Alias(alias, target string) {
 	alias = normalizeAliasPath(alias)
 	target = normalizeAliasPath(target)

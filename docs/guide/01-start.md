@@ -96,7 +96,7 @@ max  := ctx.Config().Int("database.pool.max", 20)
 ```yaml
 app:
   debug: true
-  trace: true     # 生产环境（env=production）强制 debug=false，面板自动失效
+  trace: true     # 生产环境（env=production）默认禁止 debug（配置写 true 会拒绝启动），面板自动失效
 ```
 
 默认只显示表名和耗时；要在面板里看 SQL 原文（开发期推荐），把

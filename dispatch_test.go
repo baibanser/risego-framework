@@ -138,6 +138,43 @@ func TestContextValidate(t *testing.T) {
 	}
 }
 
+// Referer 不是可信输入：javascript:/data: 目标必须被丢弃，不能进 location.href。
+func TestDispatchRejectsScriptReferer(t *testing.T) {
+	app := risetest.New(t)
+	app.Get("/save", func(c *rise.Context) (any, error) {
+		return c.Success("保存成功"), nil
+	})
+
+	const bad = "javascript:alert(1)"
+
+	// 页面请求：正文里不能出现脚本 scheme
+	page := app.Client().RequestWith(http.MethodGet, "/save", map[string]string{"Referer": bad})
+	if strings.Contains(page.Body.String(), bad) {
+		t.Fatalf("跳转页不应包含 javascript: 目标:\n%s", page.Body.String())
+	}
+
+	// AJAX：JSON 的 url 必须是空串
+	ajax := app.Client().RequestWith(http.MethodGet, "/save", map[string]string{
+		"Referer":          bad,
+		"X-Requested-With": "XMLHttpRequest",
+	})
+	var body map[string]any
+	if err := json.Unmarshal(ajax.Body.Bytes(), &body); err != nil {
+		t.Fatalf("JSON 解析失败: %v", err)
+	}
+	if body["url"] != "" {
+		t.Fatalf("非法 scheme 的 url 应为空，实际 %v", body["url"])
+	}
+
+	// 合法 Referer 仍要透传（回归保护）
+	ok := app.Client().RequestWith(http.MethodGet, "/save", map[string]string{
+		"Referer": "https://example.com/list",
+	})
+	if !strings.Contains(ok.Body.String(), "https://example.com/list") {
+		t.Fatalf("合法 Referer 应透传:\n%s", ok.Body.String())
+	}
+}
+
 // formBody 构造 application/x-www-form-urlencoded 请求体。
 func formBody(fields map[string]string) io.Reader {
 	vals := url.Values{}

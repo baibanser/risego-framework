@@ -109,7 +109,7 @@ if u == nil || subtle.ConstantTimeCompare([]byte(u.Password), []byte(req.Passwor
 | `app.debug: false` | JSON `{"code":500,"msg":"internal server error"}` |
 | AJAX（`X-Requested-With: XMLHttpRequest`） | 永远 JSON，即使调试模式 |
 
-生产环境强制关闭调试页——这是 `Boot()` 里检查的，即使配置写了 `debug: true`，只要 `app.env: production` 就会拦下来。
+生产环境默认关闭调试页——这是 `Boot()` 里检查的：`app.env: production` 时配置里写 `debug: true` 会直接拒绝启动。唯一例外是显式 `rise.WithDebug(true)`：它用于生产临时排查，会放行并打 Warn 留痕，排查完应移除。
 
 **HTTP 状态码一定是真的。** 404 就是 404，不是 200 带一段「未找到」的 JSON。前端、监控、CDN 缓存都依赖状态码。
 

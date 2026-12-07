@@ -69,4 +69,19 @@ app:
 	if body := req(app2, "10.1.2.3:5678", ""); !strings.Contains(body, "10.1.2.3") {
 		t.Fatalf("无 XFF 应返回直连地址，got %s", body)
 	}
+
+	// 非法条目必须跳过：不是 IP 就没有可信性可言，不能原样返回给调用方
+	// （限流键/封禁名单/审计日志都会被污染）。
+	if body := req(app2, "10.1.2.3:5678", "garbage, 198.51.100.7"); !strings.Contains(body, "198.51.100.7") {
+		t.Fatalf("应跳过非法条目并取右侧第一个合法 IP，got %s", body)
+	}
+	// 全部非法：回退直连地址，绝不把 "garbage" 当 IP 返回
+	if body := req(app2, "10.1.2.3:5678", "garbage"); !strings.Contains(body, "10.1.2.3") ||
+		strings.Contains(body, "garbage") {
+		t.Fatalf("XFF 全非法时应回退直连地址，got %s", body)
+	}
+	// host:port 形态的 IPv6 条目
+	if body := req(app2, "10.1.2.3:5678", "[2001:db8::1]:443"); !strings.Contains(body, "2001:db8::1") {
+		t.Fatalf("IPv6 条目应剥离端口，got %s", body)
+	}
 }

@@ -5,6 +5,22 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **`WithDebug` 从"空承诺"变成真覆盖**：此前 `Boot` 用 `cfg.Bool("app.debug", o.debug)`
+  读取，配置里存在 `app.debug` 键时选项被静默忽略，与文档"覆盖配置"相反。
+  现用 `debugSet` 标记区分「未调用 WithDebug」与「显式设成 false」，调用过即以
+  选项为准。迁移：若曾有 `config/app.yaml` 写 `debug: true` 同时传
+  `WithDebug(false)` 的用法（旧行为实际仍开启调试），现按预期关闭；要保留开启
+  请显式传 `WithDebug(true)`。
+- **`WhereColumn` 的操作符收口白名单**：op 此前原样拼进 SQL（`QuoteIdent(a) + " " + op + ...`），
+  现只接受白名单内的操作符——基础比较符（`=`/`<>`/`>`/`>=`/`<`/`<=` 及 eq/gt 等别名）、
+  LIKE 族（另一列作模式）、PG 定点收录（`@>`/`<@`/`&&`/`~` 族/`@@`/`%`/`OVERLAPS`/
+  `IS [NOT] DISTINCT FROM`/`SIMILAR TO`）与 MySQL 的 `<=>`（完整清单见
+  `db` 包 `columnOpAlias`）；其余 op 记入 `buildErr`、执行时抛出
+  （此前能用的自定义操作符如 `~~` 会开始报错）。迁移：确需非白名单操作符请显式改用
+  新增的 `WhereColumnRaw`（可信输入逃生口）。
+
 ### 新增
 
 - **基准回归门禁 `scripts/bench-check.sh`**（架构评审 AR7）：热路径基准
@@ -33,9 +49,37 @@
   `database.log_sql: true` 时同时驱动「日志附全文」与「面板显示 SQL 原文」，
   一个键管一个语义。指南（01/04 章）补 Trace 面板与签名 Cookie 用法，
   并修正 4.7 节过时的「CSRF 未内置」表述。
+- **Trace 面板升格为框架约定**：`config/app.yaml` 写 `trace: true`（且 debug 模式）
+  时 `Boot` 自动挂载面板，业务代码不再手工 `app.Use(trace.Middleware(...))`。
+  应用需 blank import 启用能力：`import _ "github.com/baibanser/risego-framework/trace"`；
+  开了配置但未导入、或非 debug 模式开启时，启动日志给出相应告警。
+  脚手架（`rise new`）与全部示例已改为配置驱动。
+- **签名 Cookie 接线**（此前 `http/cookie` 包无任何调用方）：
+  新增 `c.Cookie(name)`（验签读取）/ `c.SetCookie(name, v)` / `c.DeleteCookie(name)` /
+  `c.CookieJar()`，对应 TP 的 `cookie()` 门面。密钥走 `app.key` 配置，
+  环境变量 `APP_KEY` 兜底（显式读取，不依赖 yaml 里是否预留键位）；
+  密钥不足 32 字节启动直接失败，未配置时告警并降级为不签名；
+  `cookie.path/domain/secure/samesite` 可配。`.env.example` 已加入 `APP_KEY`。
+- **SQL 观测到 Trace 面板的全链路打通**：`db/instrument` 新增 ctx 携带的
+  `Sink` 接口，驱动观测钩子全量转发 SQL 到面板收集器；观测钩子改为始终
+  安装（阈值只门控慢日志）；`orm.Base` 携带查询 ctx——Save/Delete 写路径
+  的 SQL 同样进面板；查询必须带请求 ctx（`WithContext`）才会出现在面板里。
+- **`db.OrderSafe`**：只接受 `[A-Za-z_][A-Za-z0-9_]*`（可带一个 `.` 前缀）的
+  字段名与 asc/desc 方向的安全排序入口；校验失败走 `buildErr`、执行时抛出，
+  不静默忽略。用于把请求参数映射成排序，配合 `db` 包新增的「标识符与值」红线文档。
+- **`upload.NoOverwrite()`**：`Save` 指定文件名时可要求 `O_EXCL` 语义——
+  目标已存在即返回错误，不再静默覆盖。
+- **`db.WhereColumnRaw`**：`WhereColumn` 的可信输入逃生口，op 不做白名单校验、
+  原样拼进 SQL，服务 extensions 操作符（`~~` 等）这类无法枚举的场景；
+  `Cond.WhereColumnRaw` 同步提供。
 
 ### 变更
 
+- **生产环境调试守卫改为「显式 opt-in 才放行」**：`app.env=production` 下配置写
+  `debug: true` 仍拒绝启动，但 `rise.WithDebug(true)` 现在可放行（启动 Warn 留痕），
+  用于生产临时排查——此前所有生产调试一律被拦，该选项在生产等于失效。
+  `docs/configuration.md`、`docs/migration-guide.md`、`docs/guide/01-start.md`、
+  `docs/guide/04-auth.md` 的相关表述同步更新。
 - **ADR-3：route 不拆独立包**：规划中「M2 再拆」的悬置承诺正式关闭——
   `rise.Router` 依赖 `rise.Context`，拆包产生循环依赖；根包即路由 DSL
   （`dispatch.go`/`group.go`/`bind.go`/`url.go`）。规划文档 §7.1/§7.2 同步更新。
@@ -43,6 +87,15 @@
   仅支持 PostgreSQL；`db/grammar/mysql` 定位为 SQL 生成层的实验性第二实现，
   不能通过配置切换，API 与行为可能无通知变更。同步更新 `db/grammar.go` 的
   Grammar 注释、`App.DB()` 注释、mysql 包文档、README 与迁移指南。
+- **标识符通道红线成文**：`db` 包文档新增「标识符与值」一节，明确表名/字段名/
+  排序/分组属于可信输入，给出白名单映射示例；`Table`/`Field`/`Join`/`Order`/
+  `Group` 的注释同步标注。
+- **注册期 API 契约成文**：根包文档新增「并发模型」，写明 `Use`、路由注册、
+  `Miss`、`Alias`、`SetDebug`、`SetConfig`、`RegisterTraceFactory` 只能在
+  Serve 开始前调用（运行期调用是 data race），并说明 `*Context` 不可跨
+  goroutine 传递。
+- **`rand.Read` 忽略返回补注释**：`session.newID` 与 `upload.randomName` 注明
+  crypto/rand.Read 自 Go 1.24 起不返回错误（失败即 panic），避免后人误判为漏处理。
 
 ### 修复
 
@@ -75,26 +128,17 @@
   可信代理（默认只信 RemoteAddr）；`database.sslmode` 可配；JSON body 超限显式报错
   （`app.max_body_bytes`）；405/OPTIONS 经中间件链写出；时间列解析失败走错误通道
   （不再静默置零）；`InputInt` 严格解析；`Value(field)` 以指名字段为准。
-
-## [Unreleased]
-
-### 新增
-
-- **Trace 面板升格为框架约定**：`config/app.yaml` 写 `trace: true`（且 debug 模式）
-  时 `Boot` 自动挂载面板，业务代码不再手工 `app.Use(trace.Middleware(...))`。
-  应用需 blank import 启用能力：`import _ "github.com/baibanser/risego-framework/trace"`；
-  开了配置但未导入、或非 debug 模式开启时，启动日志给出相应告警。
-  脚手架（`rise new`）与全部示例已改为配置驱动。
-- **签名 Cookie 接线**（此前 `http/cookie` 包无任何调用方）：
-  新增 `c.Cookie(name)`（验签读取）/ `c.SetCookie(name, v)` / `c.DeleteCookie(name)` /
-  `c.CookieJar()`，对应 TP 的 `cookie()` 门面。密钥走 `app.key` 配置，
-  环境变量 `APP_KEY` 兜底（显式读取，不依赖 yaml 里是否预留键位）；
-  密钥不足 32 字节启动直接失败，未配置时告警并降级为不签名；
-  `cookie.path/domain/secure/samesite` 可配。`.env.example` 已加入 `APP_KEY`。
-- **SQL 观测到 Trace 面板的全链路打通**：`db/instrument` 新增 ctx 携带的
-  `Sink` 接口，驱动观测钩子全量转发 SQL 到面板收集器；观测钩子改为始终
-  安装（阈值只门控慢日志）；`orm.Base` 携带查询 ctx——Save/Delete 写路径
-  的 SQL 同样进面板；查询必须带请求 ctx（`WithContext`）才会出现在面板里。
+- **`Context.IP()` 过滤非法 XFF 条目**：非 IP 内容此前会被当作客户端 IP 原样
+  返回（反代原样透传客户端 XFF 的配置下可被注入任意字符串），污染限流键、
+  封禁名单与审计日志。现在跳过非法条目继续向左，全部非法时回退直连地址。
+- **`App.Close()` 聚合释放错误**：cache / sessions 的关闭错误此前被 `_ =` 吞掉，
+  现与日志句柄一起用 `errors.Join` 返回（`pgx.Conn.Close` 本身无返回值）。
+- **thinktpl 模板名禁止越出 root**：`loadNamed` 先 `filepath.Clean` 再校验，
+  `../x`、`a/../../x` 与绝对路径一律报错，不再能读到模板根目录外的文件。
+- **dispatch 跳转目标 scheme 白名单**：`Referer` 等来源只放行相对地址与
+  http/https，`javascript:` / `data:` 被丢弃；页面跳转与 JSON 返回共用同一判定。
+- **`RegisterTraceFactory` 改原子指针**：注册与 Boot 跨 goroutine 时不再构成
+  data race（`atomic.Pointer`），并明确只允许 init 期调用。
 
 ## [0.3.0] - 2026-12-07
 

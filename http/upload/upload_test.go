@@ -111,3 +111,34 @@ func TestMissingField(t *testing.T) {
 		t.Fatalf("缺少文件字段应返回 ErrNoFile，实际 %v", err)
 	}
 }
+
+// NoOverwrite：目标已存在时返回错误，且不触碰原文件内容。
+func TestSaveNoOverwrite(t *testing.T) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, _ := w.CreateFormFile("file", "a.txt")
+	_, _ = part.Write([]byte("NEW"))
+	_ = w.Close()
+
+	req := httptest.NewRequest("POST", "/upload", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+
+	f, err := upload.ParseFrom(req, "file", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	if _, err := f.Save(dir, "a.txt", upload.NoOverwrite()); err != nil {
+		t.Fatalf("首次保存应成功: %v", err)
+	}
+	if _, err := f.Save(dir, "a.txt", upload.NoOverwrite()); err == nil {
+		t.Fatal("同名文件存在时应返回错误")
+	}
+
+	// 原文件内容必须保持第一次写入的值
+	got, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if err != nil || string(got) != "NEW" {
+		t.Fatalf("原文件不应被改写: %q %v", got, err)
+	}
+}

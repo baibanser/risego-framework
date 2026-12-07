@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -73,8 +74,9 @@ func (f *File) Open() (multipart.File, error) {
 type Option func(*saveOptions)
 
 type saveOptions struct {
-	allowExt []string
-	maxSize  int64
+	allowExt    []string
+	maxSize     int64
+	noOverwrite bool
 }
 
 // AllowExt 限制允许的扩展名，如 ".jpg", ".png"。
@@ -91,9 +93,18 @@ func MaxSize(n int64) Option {
 	return func(o *saveOptions) { o.maxSize = n }
 }
 
+// NoOverwrite 让 Save 在目标文件已存在时返回错误，而不是静默覆盖。
+//
+// 只对显式指定 name 的调用有意义——随机文件名本就不会重名。适用于
+// 「同名即视为冲突」的场景（例如用户上传附件名作为存储名）。
+func NoOverwrite() Option {
+	return func(o *saveOptions) { o.noOverwrite = true }
+}
+
 // Save 把文件写入 dir，返回最终路径。
 //
-// name 为空时生成随机文件名（保留原扩展名），避免覆盖与路径注入。
+// name 为空时生成随机文件名（保留原扩展名），避免覆盖与路径注入；
+// name 非空时默认覆盖同名文件，需要拒绝覆盖请传 NoOverwrite()。
 func (f *File) Save(dir, name string, opts ...Option) (string, error) {
 	var o saveOptions
 	for _, fn := range opts {
@@ -125,8 +136,17 @@ func (f *File) Save(dir, name string, opts ...Option) (string, error) {
 	}
 	defer src.Close()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	flag := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	if o.noOverwrite {
+		// O_EXCL 让「存在判断 + 创建」在文件系统层原子完成，
+		// 避免先 Stat 再 Open 的竞态窗口。
+		flag = os.O_CREATE | os.O_WRONLY | os.O_EXCL
+	}
+	out, err := os.OpenFile(dst, flag, 0o644)
 	if err != nil {
+		if o.noOverwrite && errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("upload: 目标文件已存在: %s", dst)
+		}
 		return "", err
 	}
 	defer out.Close()
@@ -152,6 +172,7 @@ func sanitize(name string) string {
 
 func randomName() string {
 	var b [8]byte
+	// crypto/rand.Read 自 Go 1.24 起不返回错误（失败直接 panic），故忽略返回。
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }

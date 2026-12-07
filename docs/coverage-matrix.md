@@ -78,7 +78,7 @@ TP 的 `Query.php` 共 143 个公开方法。下表按功能分组，列「TP �
 | `whereLike` / `whereNotLike` | `.WhereLike()` / `.WhereNotLike()` | L0 | ✅ |
 | `whereILike`（PG 大小写不敏感） | `.WhereILike()` | L0 | ✅ |
 | `whereBetween` / `whereNotBetween` | `.WhereBetween()` / `.WhereNotBetween()` | L0 | ✅ |
-| `whereColumn` | `.WhereColumn("a", "=", "b")` | L0 | ✅ |
+| `whereColumn` | `.WhereColumn("a", "=", "b")`——op 走白名单，自定义操作符用 `WhereColumnRaw` | L0 | ✅ |
 | `whereRaw` | `.WhereRaw("a = $1", 1)` | L0 | ✅ |
 | `whereOrRaw` | 用 `WhereGroup` 包一层 | L1 | ⚠️ |
 | `whereExists` / `whereNotExists` | `.WhereExists(fn)` / `.WhereNotExists(fn)` / `.Where("id", subQuery)` | L0 | ✅ |

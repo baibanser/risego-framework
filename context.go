@@ -497,8 +497,15 @@ func (c *Context) IP() string {
 		if host, _, err := net.SplitHostPort(h); err == nil {
 			h = host
 		}
-		if !c.app.ipTrusted(h) {
-			return h
+		// 非 IP 内容没有「可信/不可信」之分：跳过继续向左，绝不原样返回。
+		// 调用方会拿返回值做限流键、封禁名单与审计日志——攻击者可控的任意
+		// 字符串（例如反代原样透传客户端 XFF 的配置下）会污染这三处。
+		ip := net.ParseIP(h)
+		if ip == nil {
+			continue
+		}
+		if !c.app.ipTrusted(ip.String()) {
+			return ip.String()
 		}
 	}
 	return direct

@@ -307,3 +307,35 @@ func TestEngineReload(t *testing.T) {
 		t.Fatalf("dev 模式应自动重载: %q %v", out, err)
 	}
 }
+
+// 模板名必须留在 root 内：../ 与绝对路径都要被拒绝，且绝不能读到 root 外的文件。
+func TestTemplateNameEscapeRejected(t *testing.T) {
+	parent := t.TempDir()
+	secret := filepath.Join(parent, "secret.html")
+	if err := os.WriteFile(secret, []byte("TOP-SECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(parent, "views")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e := thinktpl.New(root)
+	for _, name := range []string{"../secret", "a/../../secret", secret} {
+		out, err := e.String(name, nil)
+		if err == nil {
+			t.Fatalf("%q 应被拒绝，实际渲染出 %q", name, out)
+		}
+		if strings.Contains(out, "TOP-SECRET") {
+			t.Fatalf("%q 读到了 root 外的文件", name)
+		}
+	}
+
+	// 正常模板不受影响
+	if out, err := e.String("index", nil); err != nil || !strings.Contains(out, "ok") {
+		t.Fatalf("正常模板应可渲染: %q %v", out, err)
+	}
+}

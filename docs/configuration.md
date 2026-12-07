@@ -26,8 +26,8 @@
 | 键 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `app.name` | string | 无默认 | 应用名。框架核心不消费，属应用自用元数据（示例里用于欢迎页） |
-| `app.env` | string | `local` | `local` / `production`；`production` 强制 `debug=false` |
-| `app.debug` | bool | `true` | 调试模式：错误页带堆栈、模板热更新 |
+| `app.env` | string | `local` | `local` / `production`；`production` 下配置写 `debug: true` 会拒绝启动，仅 `rise.WithDebug(true)` 可显式放行 |
+| `app.debug` | bool | `true` | 调试模式：错误页带堆栈、模板热更新。`rise.WithDebug(v)` 显式覆盖此键（含生产环境 opt-in） |
 | `app.addr` | string | 空 → `Run()` 兜底 `0.0.0.0:8000` | HTTP 监听地址；脚手架 yaml 显式写 `127.0.0.1:8000` |
 | `app.key` | string | 空 | Cookie 签名密钥（HMAC-SHA256）。环境变量 `APP_KEY` 兜底。≥32 字节才允许签名，未配置则不签名并告警 |
 | `app.trace` | bool | `false` | 底部 Trace 面板：true 且 debug 时 Boot 自动挂载（需 blank import trace 包） |

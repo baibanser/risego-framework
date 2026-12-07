@@ -125,8 +125,16 @@ func (e *Engine) loadNamed(name string) (string, error) {
 	name = strings.TrimSuffix(name, ".html")
 	name = strings.TrimSuffix(name, ".tpl")
 
+	// 模板名必须是相对 root 的路径。先 Clean 再判断，能同时挡住
+	// "../secret" 与 "a/../../b" 两种写法，不必维护字符串黑名单。
+	// 触发前提是模板名来自用户输入（例如按路由变量渲染指定模板）。
+	rel := filepath.Clean(filepath.FromSlash(name))
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("thinktpl: 非法模板名 %q（必须是相对 root 的路径且不能越出）", name)
+	}
+
 	for _, ext := range e.exts {
-		path := filepath.Join(e.root, filepath.FromSlash(name)+ext)
+		path := filepath.Join(e.root, rel+ext)
 		if raw, err := os.ReadFile(path); err == nil {
 			return string(raw), nil
 		}

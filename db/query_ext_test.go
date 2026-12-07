@@ -182,3 +182,137 @@ func TestJoinWritesPreserveWheres(t *testing.T) {
 		t.Fatalf("新查询缺少 JOIN: %s", joinedSQL)
 	}
 }
+
+// OrderSafe 只接受安全标识符与方向；非法输入走 buildErr，执行时抛出。
+func TestOrderSafe(t *testing.T) {
+	conn := &mock.Conn{}
+
+	sql, _ := db.Table(conn, "user").OrderSafe("created_at", "DESC").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" ORDER BY "created_at" DESC`, sql)
+
+	sql, _ = db.Table(conn, "user").OrderSafe("u.id", "asc").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" ORDER BY "u"."id" ASC`, sql)
+
+	// 空方向：不追加关键字
+	sql, _ = db.Table(conn, "user").OrderSafe("id", "").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" ORDER BY "id"`, sql)
+
+	// 非法输入一律报错，绝不"忽略排序"降级
+	bad := []struct{ field, dir string }{
+		{"id; drop table user", ""},
+		{"(select 1)", ""},
+		{"id->>'x'", ""},
+		{"count(*)", ""},
+		{"", ""},
+		{"id", "desc; --"},
+		{"id", "DESCENDING"},
+	}
+	for _, c := range bad {
+		q := db.Table(conn, "user").OrderSafe(c.field, c.dir)
+		if _, err := q.Select(); err == nil {
+			t.Fatalf("OrderSafe(%q, %q) 应返回错误", c.field, c.dir)
+		}
+	}
+}
+
+// WhereColumn 的 op 走白名单：合法操作符原样渲染（含归一化），
+// 非法输入记 buildErr 执行时抛出；WhereColumnRaw 是不校验的逃生口。
+func TestWhereColumnOpWhitelist(t *testing.T) {
+	conn := &mock.Conn{}
+
+	// 基础比较符 + 别名归一化
+	sql, _ := db.Table(conn, "user").WhereColumn("a", "!=", "b").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" WHERE "a" <> "b"`, sql)
+
+	sql, _ = db.Table(conn, "user").WhereColumn("a", "egt", "b").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" WHERE "a" >= "b"`, sql)
+
+	// PG 专有操作符
+	sql, _ = db.Table(conn, "user").WhereColumn("tags", "@>", "hot_tags").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" WHERE "tags" @> "hot_tags"`, sql)
+
+	sql, _ = db.Table(conn, "user").WhereColumn("a", "&&", "b").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" WHERE "a" && "b"`, sql)
+
+	// LIKE 族：另一列作为模式
+	sql, _ = db.Table(conn, "user").WhereColumn("code", "like", "prefix").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" WHERE "code" LIKE "prefix"`, sql)
+
+	sql, _ = db.Table(conn, "user").WhereColumn("name", "not ilike", "pattern").ToSQL()
+	if !strings.Contains(sql, `"name" NOT ILIKE "pattern"`) {
+		t.Fatalf("NOT ILIKE 渲染不符: %s", sql)
+	}
+
+	// PG 正则 / 全文检索 / 相似度 / 区间重叠
+	for _, c := range []struct{ in, out string }{
+		{"~", "~"}, {"!~", "!~"}, {"~*", "~*"}, {"!~*", "!~*"},
+		{"@@", "@@"}, {"%", "%"}, {"overlaps", "OVERLAPS"},
+	} {
+		sql, _ := db.Table(conn, "user").WhereColumn("a", c.in, "b").ToSQL()
+		if !strings.Contains(sql, `"a" `+c.out+` "b"`) {
+			t.Fatalf("op %q 渲染不符: %s", c.in, sql)
+		}
+	}
+
+	// MySQL null 安全等号
+	sql, _ = db.Table(conn, "user").WhereColumn("a", "<=>", "b").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" WHERE "a" <=> "b"`, sql)
+
+	// 含空格的固定短语（大小写不敏感）
+	sql, _ = db.Table(conn, "a").WhereColumn("x", "IS NOT DISTINCT FROM", "y").ToSQL()
+	if !strings.Contains(sql, `"x" IS NOT DISTINCT FROM "y"`) {
+		t.Fatalf("IS NOT DISTINCT FROM 渲染不符: %s", sql)
+	}
+
+	// 非法输入：执行时抛错，绝不静默丢条件
+	bad := []string{
+		"= 1 OR 1=1 --",
+		"IN",
+		"IS DISTINCT FROM; DROP TABLE user",
+		"~~",
+		"",
+	}
+	for _, op := range bad {
+		q := db.Table(conn, "user").WhereColumn("a", op, "b")
+		if _, err := q.Select(); err == nil {
+			t.Fatalf("WhereColumn op %q 应返回错误", op)
+		}
+	}
+
+	// 原查询不受污染（写时复制路径上的 clone 先于报错返回）
+	q := db.Table(conn, "user").Where("status", 1)
+	bad2 := q.WhereColumn("a", "; --", "b")
+	if _, err := bad2.Select(); err == nil {
+		t.Fatal("非法 op 应记入 buildErr")
+	}
+	if _, err := q.Select(); err != nil {
+		t.Fatalf("原查询不应被污染: %v", err)
+	}
+
+	// WhereColumnRaw 逃生口：不校验，原样透传
+	sql, _ = db.Table(conn, "user").WhereColumnRaw("a", "~~", "b").ToSQL()
+	assertSQL(t, `SELECT * FROM "user" WHERE "a" ~~ "b"`, sql)
+}
+
+// Cond.WhereColumn 同样走白名单，错误经 WhereGroup 合并进 buildErr。
+func TestWhereColumnOpWhitelistOnCond(t *testing.T) {
+	conn := &mock.Conn{}
+
+	// 合法：分组内正常渲染
+	sql, _ := db.Table(conn, "user").WhereGroup(func(g *db.Cond) {
+		g.WhereColumn("a", "@>", "b")
+	}).ToSQL()
+	if !strings.Contains(sql, `"a" @> "b"`) {
+		t.Fatalf("分组内 WhereColumn 渲染不符: %s", sql)
+	}
+
+	// 非法：Cond.err 合并进 buildErr，执行时抛出
+	sql2, err := db.Table(conn, "user").WhereGroup(func(g *db.Cond) {
+		g.Where("status", 1)
+		g.WhereColumn("a", "IN", "b")
+	}).Select()
+	if err == nil {
+		t.Fatalf("分组内非法 op 应导致执行报错")
+	}
+	_ = sql2
+}

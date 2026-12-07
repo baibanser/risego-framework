@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -122,7 +123,7 @@ func (q *Query) WithContext(ctx context.Context) *Query {
 // 供 orm 把查询 ctx 传播到模型实例（Save/Delete 沿用加载时的 ctx）。
 func (q *Query) Context() context.Context { return q.ctx }
 
-// Table 设置表名。
+// Table 设置表名。走标识符通道，视为可信输入（见包文档「标识符与值」）。
 func (q *Query) Table(name string) *Query {
 	n := q.clone()
 	n.table = name
@@ -139,6 +140,7 @@ func (q *Query) Alias(alias string) *Query {
 }
 
 // Field 指定查询字段，可传多段或逗号分隔字符串。
+// 走标识符通道，允许多种 SQL 表达式，因此视为可信输入（见包文档）。
 func (q *Query) Field(fields ...string) *Query {
 	n := q.clone()
 	for _, f := range fields {
@@ -161,6 +163,8 @@ func (q *Query) Distinct(on ...bool) *Query {
 // ── JOIN ──────────────────────────────────────────────────────────────
 
 // Join 添加 INNER JOIN。table 可含别名，如 "role r"。
+//
+// table 与 on 都是 SQL 片段（on 原样拼入条件），视为可信输入。
 func (q *Query) Join(table, on string) *Query {
 	return q.addJoin(InnerJoin, table, on)
 }
@@ -331,8 +335,29 @@ func (q *Query) WhereNotBetween(field string, from, to any) *Query {
 	return q.addWhere("AND", field, "not between", []any{from, to})
 }
 
-// WhereColumn 添加字段间比较条件。
+// WhereColumn 添加字段间比较条件。op 走白名单（见 where.go 的 columnOpAlias），
+// 校验失败记入 buildErr 执行时抛出——与「绝不静默丢条件」的立场一致。
+// 无法枚举的操作符（extensions、~~ 等）请用 WhereColumnRaw。
 func (q *Query) WhereColumn(a, op, b string) *Query {
+	norm, err := normalizeColumnOp(op)
+	if err != nil {
+		n := q.clone()
+		if n.buildErr == nil {
+			n.buildErr = err
+		}
+		return n
+	}
+	n := q.clone()
+	n.wheres = append(n.wheres, Expr{Logic: "AND", Kind: KindColumn, Field: a, Op: norm, Raw: b})
+	return n
+}
+
+// WhereColumnRaw 添加字段间比较条件，op 不做白名单校验，原样拼进 SQL。
+//
+// 逃生口：服务自定义操作符（extensions、~~ 等）这类无法枚举的场景。
+// op 属于可信输入（见包文档「标识符与值」），严禁来自用户数据；
+// 能用 WhereColumn 白名单覆盖的场景一律优先用 WhereColumn。
+func (q *Query) WhereColumnRaw(a, op, b string) *Query {
 	n := q.clone()
 	n.wheres = append(n.wheres, Expr{Logic: "AND", Kind: KindColumn, Field: a, Op: op, Raw: b})
 	return n
@@ -410,7 +435,7 @@ func (q *Query) When(cond bool, fn func(*Query) *Query) *Query {
 
 // ── 分组 / 排序 / 分页 ────────────────────────────────────────────────
 
-// Group 添加 GROUP BY。
+// Group 添加 GROUP BY。走标识符通道，视为可信输入（见包文档）。
 func (q *Query) Group(fields ...string) *Query {
 	n := q.clone()
 	for _, f := range fields {
@@ -443,9 +468,52 @@ func (q *Query) HavingRaw(sql string, args ...any) *Query {
 }
 
 // Order 添加排序，如 "id desc"。
+//
+// 入参是 SQL 片段而非单纯的列名：允许 "count(*) desc" 这类表达式，
+// 因此被视为**可信输入**——严禁直接来自用户数据（见包文档
+// 「标识符与值」）。把请求参数映射成排序请用 OrderSafe。
 func (q *Query) Order(order string) *Query {
 	n := q.clone()
 	n.orders = append(n.orders, order)
+	return n
+}
+
+var (
+	// orderFieldRe 只接受普通列名，或带一个表前缀的列名。
+	orderFieldRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$`)
+	orderDirRe   = regexp.MustCompile(`(?i)^(?:asc|desc)?$`)
+)
+
+// OrderSafe 追加排序，但只接受安全标识符与显式方向。
+//
+// 与 Order 的区别：Order 收 SQL 片段（可含 "(" / "->" 表达式），视为可信输入；
+// OrderSafe 面向「请求参数 → 排序」的映射，field 必须匹配 [A-Za-z_][A-Za-z0-9_]*
+// （可带一个 . 前缀），dir 只能是 asc / desc / 空。校验失败记入 buildErr，
+// 执行时抛出——与 db 层「绝不静默丢条件」的立场一致，不做降级忽略。
+//
+//	q.OrderSafe(r.URL.Query().Get("sort"), r.URL.Query().Get("dir"))
+func (q *Query) OrderSafe(field, dir string) *Query {
+	n := q.clone()
+	field = strings.TrimSpace(field)
+	dir = strings.TrimSpace(dir)
+
+	if !orderFieldRe.MatchString(field) {
+		if n.buildErr == nil {
+			n.buildErr = fmt.Errorf("db: unsafe order field %q（只接受形如 col 或 tbl.col 的标识符）", field)
+		}
+		return n
+	}
+	if !orderDirRe.MatchString(dir) {
+		if n.buildErr == nil {
+			n.buildErr = fmt.Errorf("db: unsafe order direction %q（只接受 asc / desc）", dir)
+		}
+		return n
+	}
+
+	if dir != "" {
+		field += " " + strings.ToLower(dir)
+	}
+	n.orders = append(n.orders, field)
 	return n
 }
 
