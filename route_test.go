@@ -249,3 +249,93 @@ func TestEmptySegmentNoAliasMatch(t *testing.T) {
 		t.Fatalf("空段路径不应命中别名: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// ── Fix-2 回归（审查 Y3/Y7/A1/A2/U1）─────────────────────────────────
+
+// Y3 回归：重复注册不得产生幻影路由——Routes() 单条、后注册者生效、
+// 旧名跟着路径走仍能反查。
+func TestDuplicateRegistrationNoPhantom(t *testing.T) {
+	app := rise.New()
+	app.Get("/dup", func(c *rise.Context) (any, error) { return "first", nil }).Name("dup")
+	app.Get("/dup", func(c *rise.Context) (any, error) { return "second", nil })
+
+	if n := len(app.Routes()); n != 1 {
+		t.Fatalf("重复注册后 Routes() 应只有 1 条，实际 %d（幻影路由）", n)
+	}
+	if u := app.URL("dup"); u != "/dup" {
+		t.Fatalf("旧名应仍能反查: %q", u)
+	}
+	if w := do(app, http.MethodGet, "/dup"); w.Body.String() != "second" {
+		t.Fatalf("后注册者应生效: %q", w.Body.String())
+	}
+}
+
+// Y7 回归：HEAD 在显式路由与模块解析两条路径上都回退 GET。
+func TestHeadFallsBackToEndToEnd(t *testing.T) {
+	app := rise.New()
+	app.Get("/user", func(c *rise.Context) (any, error) { return "user", nil })
+	app.Get("/user/read", func(c *rise.Context) (any, error) { return "read", nil })
+	app.Post("/only", func(c *rise.Context) (any, error) { return "only", nil })
+
+	if w := do(app, http.MethodHead, "/user"); w.Code != 200 {
+		t.Fatalf("HEAD 应回退 GET 显式路由: %d", w.Code)
+	}
+	// 模块解析路径：/index/user/read 命中注册在 /user/read 的路由
+	if w := do(app, http.MethodHead, "/index/user/read"); w.Code != 200 {
+		t.Fatalf("HEAD 应回退模块解析路径: %d", w.Code)
+	}
+	// POST-only 路由不受回退影响：405 + Allow 只列 POST
+	w := do(app, http.MethodHead, "/only")
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST-only 路由 HEAD 应 405: %d", w.Code)
+	}
+	if allow := w.Header().Get("Allow"); allow != "POST" {
+		t.Fatalf("Allow 应为 POST: %q", allow)
+	}
+	// GET 路由对其他方法的 Allow 头应包含 HEAD
+	w = do(app, http.MethodDelete, "/user")
+	if allow := w.Header().Get("Allow"); !strings.Contains(allow, "HEAD") {
+		t.Fatalf("GET 路由的 Allow 头应包含 HEAD: %q", allow)
+	}
+}
+
+// A1 回归：参数化别名重注册后旧目标必须失效。
+func TestAliasReregistrationReplacesTarget(t *testing.T) {
+	app := rise.New()
+	app.Get("/posts/:id", func(c *rise.Context) (any, error) { return "posts", nil })
+	app.Get("/other/:id", func(c *rise.Context) (any, error) { return "other", nil })
+	app.Alias("/a/:id", "/posts/:id")
+	app.Alias("/a/:id", "/other/:id") // 改指
+
+	if w := do(app, http.MethodGet, "/a/5"); w.Body.String() != "other" {
+		t.Fatalf("重注册后应解析到新目标: %q（旧目标残留）", w.Body.String())
+	}
+}
+
+// A2 回归：静态别名容忍尾斜杠。
+func TestStaticAliasTrailingSlash(t *testing.T) {
+	app := rise.New()
+	app.Get("/posts", func(c *rise.Context) (any, error) { return "posts", nil })
+	app.Alias("/articles", "/posts")
+
+	if w := do(app, http.MethodGet, "/articles"); w.Code != 200 {
+		t.Fatalf("别名本身应命中: %d", w.Code)
+	}
+	if w := do(app, http.MethodGet, "/articles/"); w.Code != 200 || w.Body.String() != "posts" {
+		t.Fatalf("尾斜杠不应绕过静态别名: %d %q", w.Code, w.Body.String())
+	}
+}
+
+// U1 回归：参数值含 "/" 时 URL 生成显式失败（返回空串），不再产出必死地址。
+func TestURLRejectsSlashInPathParam(t *testing.T) {
+	app := rise.New()
+	app.Get("/file/:name", func(c *rise.Context) (any, error) { return "file", nil }).Name("file.show")
+
+	if u := app.URL("file.show", map[string]any{"name": "a/b"}); u != "" {
+		t.Fatalf("参数值含 / 应返回空串，实际 %q（生成与匹配无法往返）", u)
+	}
+	// 正常值不受影响
+	if u := app.URL("file.show", map[string]any{"name": "a b"}); u != "/file/a%20b" {
+		t.Fatalf("空格值应照常转义: %q", u)
+	}
+}

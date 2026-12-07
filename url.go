@@ -366,9 +366,10 @@ func (a *App) moduleHandler(p, method string) (Handler, map[string]string, bool)
 
 	for _, key := range candidates {
 		// 先用真实方法匹配（405 语义与主路径一致），GET 作为 TP 兼容兜底
-		// —— TP 的多模块调度本来就不区分读写方法。
+		// —— TP 的多模块调度本来就不区分读写方法。HEAD 由内核 Match
+		// 自动回退 GET（Y7），这里不再把 HEAD 排除在兜底之外。
 		hv, _, found := a.tree.Match(method, key)
-		if !found && method != http.MethodGet && method != http.MethodHead {
+		if !found && method != http.MethodGet {
 			hv, _, found = a.tree.Match(http.MethodGet, key)
 		}
 		if !found {

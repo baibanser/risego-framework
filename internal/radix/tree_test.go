@@ -105,19 +105,48 @@ func TestVarsRestoredOnBacktrack(t *testing.T) {
 	}
 }
 
-// 同位置参数段重名：后注册者不得静默改写语义（Y2 相关——当前行为是
-// 首个 key 生效，本测试锚定行为本身，冲突检测属注册期职责）。
-func TestParamKeyFirstWins(t *testing.T) {
+// 同位置参数段重名：注册期 fail-fast panic（Y2 修复回归）。
+func TestParamKeyConflictPanics(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("同位置参数段重名应 panic，实际静默通过")
+		}
+	}()
 	tr := New()
 	reg(t, tr, "GET", "/user/:id", "first")
 	reg(t, tr, "GET", "/user/:uid", "second")
+}
 
-	_, vars, ok := match(t, tr, "GET", "/user/5")
-	if !ok {
-		t.Fatal("应命中")
+// 同名参数段重复注册是合法的幂等操作（不是冲突）。
+func TestParamKeySameNameIdempotent(t *testing.T) {
+	tr := New()
+	reg(t, tr, "GET", "/user/:id", "a")
+	reg(t, tr, "POST", "/user/:id", "b")
+
+	if tag, _, _ := match(t, tr, "GET", "/user/5"); tag != "a" {
+		t.Fatalf("同名参数段不应冲突: %q", tag)
 	}
-	if _, has := vars["id"]; !has {
-		t.Fatalf("首个参数名应生效: %v", vars)
+	if tag, _, _ := match(t, tr, "POST", "/user/5"); tag != "b" {
+		t.Fatalf("同名参数段跨方法注册不应冲突: %q", tag)
+	}
+}
+
+// HEAD 回退 GET：无专属 handler 时承接 GET，注册了专属 handler 时优先（Y7）。
+func TestHeadFallsBackToGet(t *testing.T) {
+	tr := New()
+	reg(t, tr, "GET", "/user", "get-user")
+	reg(t, tr, "HEAD", "/ping", "head-ping")
+	reg(t, tr, "GET", "/ping", "get-ping")
+
+	if tag, _, ok := match(t, tr, "HEAD", "/user"); !ok || tag != "get-user" {
+		t.Fatalf("HEAD 应回退到 GET handler: ok=%v tag=%q", ok, tag)
+	}
+	if tag, _, ok := match(t, tr, "HEAD", "/ping"); !ok || tag != "head-ping" {
+		t.Fatalf("HEAD 专属 handler 应优先: %q", tag)
+	}
+	// POST 不受回退影响
+	if _, _, ok := match(t, tr, "POST", "/user"); ok {
+		t.Fatal("POST 不应命中 GET-only 路由")
 	}
 }
 
@@ -132,6 +161,18 @@ func TestAllowedEmptySegmentNil(t *testing.T) {
 	}
 	if allowed := tr.Allowed("/user"); !reflect.DeepEqual(allowed, []string{"POST"}) {
 		t.Fatalf("Allowed 应返回已注册方法: %v", allowed)
+	}
+}
+
+// Allowed：GET 路由的 Allow 头如实包含 HEAD（Y7 联动）。
+func TestAllowedIncludesHeadForGet(t *testing.T) {
+	tr := New()
+	reg(t, tr, "GET", "/user", "user")
+	reg(t, tr, "POST", "/user", "create")
+
+	allowed := tr.Allowed("/user")
+	if !reflect.DeepEqual(allowed, []string{"GET", "HEAD", "POST"}) {
+		t.Fatalf("GET 注册时应自动包含 HEAD: %v", allowed)
 	}
 }
 

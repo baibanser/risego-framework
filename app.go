@@ -158,6 +158,16 @@ func (a *App) add(method, path string, h Handler) *Route {
 		path = "/" + path
 	}
 	a.tree.Add(method, path, h)
+	// Y3：内核 tree.Add 对同 method+path 是覆盖语义，a.routes 若照常追加
+	// 会产生「幻影路由」——Routes() 出现两条同路径记录、URL 按名反查命中
+	// 歧义。这里改为原地更新已有条目（保留旧名：名字跟着路径走，重复
+	// 注册后旧名仍能反查到新 handler）。
+	for i := range a.routes {
+		if a.routes[i].Method == method && a.routes[i].Path == path {
+			a.routes[i] = RouteInfo{Method: method, Path: path, Name: a.routes[i].Name}
+			return &Route{app: a, idx: i}
+		}
+	}
 	a.routes = append(a.routes, RouteInfo{Method: method, Path: path})
 	return &Route{app: a, idx: len(a.routes) - 1}
 }
@@ -1086,8 +1096,31 @@ func (a *App) Alias(alias, target string) {
 	if strings.Contains(alias, ":") {
 		ca := compileAlias(alias, target)
 		n := len(ca.aSegs)
-		a.aliasBySegs[n] = append(a.aliasBySegs[n], ca)
+		// A1：重注册先移除桶内旧条目——a.alias 直接覆盖，桶却 append，
+		// 旧条目注册序在前会继续生效，「改指」变成新旧两份并存。
+		bucket := a.aliasBySegs[n]
+		kept := make([]compiledAlias, 0, len(bucket)+1)
+		for _, old := range bucket {
+			if segsEqual(old.aSegs, ca.aSegs) {
+				continue
+			}
+			kept = append(kept, old)
+		}
+		a.aliasBySegs[n] = append(kept, ca)
 	}
+}
+
+// segsEqual 判断两段切片是否完全相等（别名重注册的旧条目比对）。
+func segsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // compiledAlias 是一条参数化别名的预编译产物。
@@ -1157,6 +1190,16 @@ func (a *App) matchAlias(path string) (string, bool) {
 	// 精确匹配快速路径（也是无参数别名的常规路径）
 	if target, ok := a.alias[path]; ok {
 		return target, true
+	}
+
+	// A2：静态别名的精确键不含尾斜杠（normalizeAliasPath 剥掉了它），
+	// 请求 "/articles/" 若不补一次去尾斜杠查找，会绕过别名直接 404——
+	// 而同路径在路由内核是容忍尾斜杠的。参数化别名经 splitAliasSegs
+	// 天然容忍尾斜杠，这里补齐静态别名的一致性。
+	if len(path) > 1 && strings.HasSuffix(path, "/") {
+		if target, ok := a.alias[strings.TrimSuffix(path, "/")]; ok {
+			return target, true
+		}
 	}
 
 	segs := splitAliasSegs(path)
@@ -1245,7 +1288,15 @@ func (a *App) URL(name string, params ...map[string]any) string {
 			if !ok {
 				return ""
 			}
-			b.WriteString(url.PathEscape(fmt.Sprint(v)))
+			s := fmt.Sprint(v)
+			// U1：参数值含 "/" 时生成与匹配无法往返——请求侧拿到的是
+			// 解码后的路径（%2F 已还原成 "/"），单段参数按两段匹配必然
+			// 404。与其生成一条必死地址，不如按「缺失参数」同款约定
+			// 返回空串，让调用方显式降级。
+			if strings.Contains(s, "/") {
+				return ""
+			}
+			b.WriteString(url.PathEscape(s))
 			delete(rest, key)
 			continue
 		}

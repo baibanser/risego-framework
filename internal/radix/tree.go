@@ -7,6 +7,7 @@
 package radix
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 )
@@ -45,9 +46,16 @@ func (t *Tree) Add(method, path string, handler any) {
 		path = rest
 
 		if seg[0] == ':' {
+			key := seg[1:]
 			if cur.param == nil {
 				cur.param = newNode()
-				cur.paramKey = seg[1:]
+				cur.paramKey = key
+			} else if cur.paramKey != key {
+				// Y2：同位置参数段重名（/user/:id 与 /user/:uid）此前
+				// 静默保留首个 key，后注册者的参数名永远取不到值——
+				// 与别名成环同属注册期配置事故，fail-fast 直接 panic。
+				panic(fmt.Sprintf("rise: radix 同位置参数段重名: :%s 与 :%s 冲突（%s）",
+					cur.paramKey, key, path))
 			}
 			cur = cur.param
 			continue
@@ -75,6 +83,13 @@ func (t *Tree) Match(method, path string) (any, map[string]string, bool) {
 	}
 	if h, ok := n.handlers["*"]; ok {
 		return h, vars, true
+	}
+	// Y7：HEAD 回退 GET——HTTP 语义要求 HEAD 的响应头与 GET 一致（无 body）。
+	// 注册了 HEAD 专属 handler 时上面按 method 命中已优先，这里只兜底。
+	if method == "HEAD" {
+		if h, ok := n.handlers["GET"]; ok {
+			return h, vars, true
+		}
 	}
 	return nil, nil, false
 }
@@ -152,14 +167,22 @@ func (t *Tree) Allowed(path string) []string {
 		return nil
 	}
 
-	out := make([]string, 0, len(n.handlers))
+	out := make([]string, 0, len(n.handlers)+1)
+	hasGet := false
 	for m := range n.handlers {
 		if m == "*" {
 			return []string{
 				"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS",
 			}
 		}
+		if m == "GET" {
+			hasGet = true
+		}
 		out = append(out, m)
+	}
+	// Y7：HEAD 由 GET 兜底承接，Allow 头如实声明（RFC 9110 §9.3.2）。
+	if hasGet {
+		out = append(out, "HEAD")
 	}
 	sort.Strings(out)
 	return out
