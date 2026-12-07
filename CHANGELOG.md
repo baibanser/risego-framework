@@ -207,6 +207,18 @@
   `db` 包 `columnOpAlias`）；其余 op 记入 `buildErr`、执行时抛出
   （此前能用的自定义操作符如 `~~` 会开始报错）。迁移：确需非白名单操作符请显式改用
   新增的 `WhereColumnRaw`（可信输入逃生口）。
+- **`DoUpdateWhere` 的操作符收口白名单（与 WhereColumn 同款）**：upsert 的
+  `WHERE` 条件操作符此前同样原样拼进 SQL。现走 `normalizeOp` 白名单（单值
+  比较符），非法 op 记入 `buildErr` 执行时抛出；此前能用的 `IN`/`BETWEEN`/
+  `NULL`/`NOTNULL` 与该签名语义不符，本就不该配单值参数。
+- **orm 范围名拼错不再静默**：`Scope("typo")` 后调用 Sum/Min/Max/Avg/Column/
+  SetInc/SetDec 等方法，此前静默丢掉范围（`SetInc` 甚至生成无 WHERE 的全表
+  UPDATE）；现聚合与写入路径对范围错误统一报错。迁移：修正拼错的范围名即可，
+  无正当依赖旧静默行为的场景。
+- **validate 的 boolean 规则收紧**：此前任意 int/int64 都通过 boolean 规则
+  （42 也算布尔）；现对齐 TP 语义只接受 true/false/0/1（'0'/'1'）。
+- **validate 的未注册场景显式报错**：`Check(data, "creat")` 场景名拼错时，
+  此前静默回落为全字段校验；现返回「场景未注册」错误。迁移：修正场景名。
 
 ### 新增
 

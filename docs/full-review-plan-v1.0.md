@@ -269,7 +269,7 @@ invoke 全局链单闭包设计、serve() panic/flusher/writeTracker 生命周�
 - X2（mock 之外真实库执行测试缺口）现状评估。
 - 自检红线：查询过滤是否下推 SQL，杜绝全表捞出后应用层过滤。
 
-### T7 视图模板（2026-12-08 完成）
+### T7 视图模板
 
 范围：`view/thinktpl`(3051)。
 
@@ -277,62 +277,12 @@ invoke 全局链单闭包设计、serve() panic/flusher/writeTracker 生命周�
 - 模板缓存与热更新语义；编译期/运行期错误呈现。
 - 转义上下文覆盖（HTML/JS/CSS/URL）与 XSS 面。
 
-### T8 校验（2026-12-08 完成）
+### T8 校验
 
-范围：`validate`(1,305) + lang 联动。
+范围：`validate`(1305) + lang 联动。
 
-**坐实并修复（随审随修 3 项：P2×2 / P3×1）**
-
-- **TYPE-1 (P2)**：toRuleList 对未知类型静默返回 nil——`[]any{"require","max:25"}`（JSON 配置加载的常见类型）整个字段校验失效且无任何提示。探针实测空值通过 require。修复：支持 []any（元素须 string），其他类型显式报错，nil 规则同样报错。
-- **UINT-1 (P2)**：toFloat/ruleInteger/ruleFloat 全部缺 uint 系分支（第三次同类：codec K-2 → binding B-1 → validate），uint64(42) 过 integer 判负；ruleBoolean 对任意 int/int64 放行（42 也算布尔，TP 语义只收 0/1/true/false）。修复：补 uint 系 + boolean 收紧（行为变更）。
-- **SCENE-1 (P3)**：场景名拼错时 fields() 静默回落全字段校验，违反 fail-fast 立场。修复：未注册场景在 Check/CheckAll 显式报错（行为变更）。
-
-**核对通过**
-
-- fail-fast 设计贯彻：未知规则显式报错、unique/token 未注入依赖时明确报错（「去重/CSRF 校验被悄悄跳过」立场与框架一致）
-- token 规则与 internal/token 对齐（常量时间比较、空令牌判负不跳过、校验通过不自动轮换——多标签页场景已文档化）
-- unique 排除自身语法完整（except + exceptField）；value 走 Where 占位符，无注入面
-- CheckAll 对 unique/token 的配置错误冒泡不吞（errors.As 区分）
-- 空值跳过语义对齐 TP（0/false 不算空；requireIf/requireWith/token 例外不跳过）
-- Context.Validate 自动注入 DB/token，开箱即用
-- 「接受税」复核：规则串每请求解析已注释接受，切片形式逃生口已在包注释给出，维持不改
-
-**登记不改（O）**
-
-- unique 检查-写入竞态（TOCTOU）与 TP 相同，已在 checkUnique 文档声明需 DB 唯一索引兜底
-- ruleDate 只认 `2006-01-02`（完整时间用 dateFormat），TP 的 date 更宽松
-- db.Table 不校验表名（表名是代码侧值，与 T6 EXEC-1 立场一致）
-- 消息硬编码中文不走 lang 包（校验消息多语能力可后续评估，当前与 TP 单语默认一致）
-
-**回归测试**：+3（[]any 三态、uint/boolean、场景 fail-fast）。check.sh 11 项全绿。
-
-### T9 工程化工具链（2026-12-08 完成）
-
-范围：`console`(499)、`cmd/rise`(648)、`scaffold`(346) + skeleton、`tools/depcheck`(124)、`docapi`(271)、`doccheck`(206)、`scripts/`（bench-check.sh / check.sh）。
-
-**坐实并修复（随审随修 1 项：P3×1）**
-
-- **SK-1 (P3)**：skeleton/view/.DS_Store 被 `all:skeleton` 打进 embed——`rise new` 把 macOS Finder 垃圾文件写进每个新项目。修复：删除文件 + Create 兜底过滤 .DS_Store/Thumbs.db/desktop.ini（防 Finder 再生成后复发）+ 回归测试断言生成树无垃圾文件。
-
-**核对通过（工具链质量高）**
-
-- **skeleton 与当前 API 同步性**：check.sh 的 scaffold 冒烟测试（new → go mod tidy → build → route:gen → build → make:controller → build）覆盖了基线要求的「生成代码可直接编译运行」；go 1.27 与 CI/框架一致；route/web.go 手写的 4 条路由全部对应 `rise:ignore` 标记的控制器方法，与 route:gen 无重复注册冲突
-- **doccheck 弃用门禁正确性**：规范标记检测区分大小写与单空格前缀（与 godoc 工具链行为一致）；代码块内（tab 缩进）的 "Deprecated: " 不被认作标记——判违规正确（godoc 同样不认）；中文「弃用」提示判违规符合设计意图
-- **docapi 零误报设计**：只认反引号内大写开头、len≥3、非用户约定方法（TableName/GetXxxAttr/Xxx 占位）；表格切分处理 `\|` 转义；解析失败不阻塞（语法错误归 go build）
-- **depcheck 双规则**：根包 fan-in 封闭白名单（含准入理由注释）、db 层零本模块依赖
-- **console**：fail-fast 参数解析（未知选项/组合短选项拒绝——拼错 --limt 立刻发现）、`--` 后全位置参数、`cmd --help` 检测尊重 `--`、Add 空 Name/nil Run panic
-- **bench-check.sh**：min 取值降噪、macOS bash 3.2 兼容（不用关联数组）、基线缺失与新增基准双向检查、--update 附机器信息头
-- **check.sh**：每步真实退出码（防管道吞错）、与 ci.yml 一一对应、scaffold 冒烟全链路
-
-**登记不改（O）**
-
-- doccheck 同目录多包时第一个 clean 包即 return nil 跳过后续包——Go 工具链不允许目录双包（构建报错），实际不可达
-- cmd/rise cmdMakeController 与 writeScaffold 逻辑重复——有意保留（需要额外打印 RouteSnippet 与 import 提示）
-- scaffold.Camel 数字开头输入（"2fa"）生成非法 Go 标识符——边缘，生成后 go build 立刻暴露
-- check.sh race 与 test 两步重复跑测试——与 ci.yml 步骤一一对应的惯例保留
-- parseNewArgs 的 `-f` 在 new 子命令是 --framework、在 db:inspect 是 --force——子命令语境各自明确，usage 只列长选项
-
-**回归测试**：+1（垃圾文件过滤）。check.sh 11 项全绿。
+- 规则串每请求解析的「接受税」（已注释接受，评估重开代价 vs 收益）。
+- unique 规则与 DB 的检查-写入竞态；rules 扩展点 API 一致性；token 规则与 internal/token 对齐。
 
 ### T9 工程化工具链
 
@@ -553,6 +503,65 @@ binding(256) + cookie(209) + csrf(127) + upload(433) + reqcache(207) + pprof(60)
 - LIT-O1：`{/literal}` 闭合匹配只认小写（`{/LITERAL}` 会让剩余全文被当 literal 吞掉）；嵌套 literal 不支持（TP 同）
 - DATE-O1：phpLayout 的 `G`（PHP 无前导零小时）映射到 Go "15"（有前导零）；未覆盖 U/W 等冷门 token
 
+### T8：validate 审查记录（2026-12-08 完成）
+
+范围：validate(1,305) + lang 联动。
+
+#### 坐实并修复（3 项：P2×2 / P3×1）
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| TYPE-1 | **P2** | toRuleList 对未知类型静默返回 nil——`[]any{"require","max:25"}`（JSON 配置加载的常见类型）整个字段校验失效且无任何提示，探针实测空值通过 require | 支持 []any（元素须 string）；其他类型与 nil 规则显式报错 |
+| UINT-1 | **P2** | toFloat/ruleInteger/ruleFloat 缺 uint 系分支（第三次同类：codec K-2 → binding B-1 → validate），uint64(42) 过 integer 判负；ruleBoolean 对任意 int 放行（42 也算布尔） | 补 uint 系 + boolean 收紧为 TP 语义 0/1/true/false（行为变更） |
+| SCENE-1 | P3 | 场景名拼错时 fields() 静默回落全字段校验，违反 fail-fast 立场 | Check/CheckAll 对未注册场景显式报错（行为变更） |
+
+#### 核对通过
+- fail-fast 贯彻（unknown rule / unique 未注入 DB / token 未注入基准显式报错）；token 常量时间对齐 internal/token、空令牌判负不跳过、通过不自动轮换；unique 排除自身语法完整、value 走占位符无注入面；CheckAll 配置错误冒泡（errors.As 区分）；空值跳过语义对齐 TP（requireIf/requireWith/token 例外）；Context.Validate 自动注入；「接受税」复核维持不改（切片逃生口已文档）
+
+#### 登记不改（O/待议）
+- unique 检查-写入竞态（TOCTOU）——已在 checkUnique 文档声明需 DB 唯一索引兜底
+- ruleDate 只认 `2006-01-02`（完整时间用 dateFormat）；db.Table 不校验表名（代码侧值）；消息硬编码中文不走 lang 包
+
+回归测试 +3。check.sh 11 项全绿。
+
+### T9：工程化工具链审查记录（2026-12-08 完成）
+
+范围：console(499) + cmd/rise(648) + scaffold(346)+skeleton + tools/depcheck(124) + docapi(271) + doccheck(206) + scripts。
+
+#### 坐实并修复（1 项：P3×1）
+| # | 级别 | 问题 | 修复 |
+|---|---|---|---|
+| SK-1 | P3 | skeleton/view/.DS_Store 被 `all:skeleton` 打进 embed——`rise new` 把 macOS 垃圾文件写进每个新项目 | 删除文件 + Create 兜底过滤 .DS_Store/Thumbs.db/desktop.ini（防复发）+ 回归测试断言生成树无垃圾文件 |
+
+#### 核对通过（工具链质量高）
+- **skeleton 与当前 API 同步性**：check.sh scaffold 冒烟全链路（new→tidy→build→route:gen→build→make:controller→build）；go 1.27 三处一致；web.go 手写 4 路由全部对应 rise:ignore 方法，与 route:gen 无冲突
+- **doccheck 弃用门禁**：与 godoc 行为一致（区分大小写/单空格/代码块内不算标记）
+- **docapi 零误报**：反引号内大写 API 名、排除用户约定方法、`\|` 转义
+- **depcheck 双规则**：根包 fan-in 封闭白名单（带理由）、db 层零本模块依赖
+- **console**：fail-fast 解析（--limt 拼错立刻发现、组合短选项拒绝）、`--` 语义正确
+- **bench-check.sh**：min 降噪、bash 3.2 兼容、基线缺失/新增双向检查
+
+#### 登记不改（O/待议）
+- doccheck 同目录多包提前 return（Go 不允许目录双包，不可达）；cmdMakeController 与 writeScaffold 有意不合并；Camel("2fa") 生成非法标识符（go build 立刻暴露）；check.sh race+test 重复跑（对齐 ci.yml 惯例）；`-f` 短选项跨子命令歧义（语境各自明确）
+
+回归测试 +1。check.sh 11 项全绿。
+
+### T10：全局收口审查记录（2026-12-08 完成）
+
+#### 基线四项执行结论
+1. **examples 冒烟**：basic/blog/shop 三例编译通过；basic 实机启动 200 + JSON 正确。blog/shop 依赖 DB，API 一致性由 depcheck 白名单 + docapi 符号门禁覆盖。
+2. **文档矛盾扫描**：Y1 radix 包注释已在 T1 修复；README/migration-guide/compatibility-policy 与现状一致。坐实修复 2 项：
+   - **DOC-1 (P3)**：工程档案 §4「代码级遗留 未清（X2/X3）」过期——X1/X2/X3 已于 `4aea3ca` 全部清账，db/pgx 集成测试确认真实 PG 执行。已更新工程档案。
+   - **DOC-2 (P3)**：T5-T9 的 4 项行为变更未按 compatibility-policy §2 汇总进 CHANGELOG `### Breaking Changes` 小节。已补齐（含迁移写法）。
+3. **测试覆盖对照**：coverage-matrix ❌ 11 项全部带理由，docapi 门禁保证 ✅ 与源码一致；唯一大缺口「结构体 tag 轨道」（矩阵如实标 ❌，未排期）。各轨审查发现的测试缺口均已随审随修补齐。
+4. **工程档案 §6.2/§7 清点**：X1/X2/X3 ✅ 已清；§7 待办 1/2/3/5 完成；#4 AR6 见下。
+
+**bench-check 基线比对（本机实测）**：5 项热路径基准全部在基线 ×2.0 阈值内——**T1-T9 全部修复未引入热路径回归**（AGG-1 prepareQuery、observer 透传、ToMap 关联输出等均在门禁覆盖下实证通过）。
+
+#### 用户裁决（2026-12-08）
+- **AR6**：session/cache 双 go-redis 连接继续挂档，等第三个 Redis 能力出现再建共享工厂（避免为不存在的需求加间接层）。
+- **O 批**：各轨约 30 条 O 项全部维持登记（均有理由注释/文档说明，等真实需求逐项评估）。
+
+
 ## 四、执行顺序与验证手段
 
 ```
@@ -572,7 +581,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 
 | 轨道 | 状态 | 产出 | 备注 |
 |---|---|---|---|
-| T1 路由 | ✅ 完成（R0–R7） | 终版分级清单见 §三 T1 汇总：P0×2、P1×7、P2×10、O×4，附修复批次建议（Fix-1/2/3/O） | **Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；**Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；**Fix-2 已落地**（2026-12-08）：Y2（注册期 panic）/Y3（add 去重）/Y7（内核 HEAD→GET 回退 + Allow 补 HEAD + moduleHandler 条件）/A1（别名重注册桶清理）/A2（静态别名尾斜杠）/U1（URL 参数含 / 返回空串）+ F3 内核测试扩至 12 项，check.sh 11 项全绿；**Fix-3 已落地**（2026-12-08）：Y8 剩余面（Name 重名 panic）/A3（参数数不匹配 panic）/A4（根路径别名）/D2（协议相对 Referer 拒绝）/D5（string 位置无关）/G1（routegen 约定布局校验）+ Y1 文档修正（radix 包注释 + coverage-matrix 虚标改 ❌），待议项 F1/F10/TP 反查已补边界注释；check.sh 11 项全绿；剩余 O 批（Y6/F2/U3/F11）随 bench-check 评估 |
+| T1 路由 | ✅ 完成（R0–R7） | 终版分级清单见 §三 T1 汇总：P0×2、P1×7、P2×10、O×4，附修复批次建议（Fix-1/2/3/O） | **Fix-1 已落地**（2026-12-08）：Y4 + Y5 修复 + 内核测试 + CHANGELOG，check.sh 11 项全绿；**Fix-2 已落地**（2026-12-08）：Y2（注册期 panic）/Y3（add 去重）/Y7（内核 HEAD→GET 回退 + Allow 补 HEAD + moduleHandler 条件）/A1（别名重注册桶清理）/A2（静态别名尾斜杠）/U1（URL 参数含 / 返回空串）+ F3 内核测试扩至 12 项，check.sh 11 项全绿；**Fix-3 已落地**（2026-12-08）：Y8 剩余面（Name 重名 panic）/A3（参数数不匹配 panic）/A4（根路径别名）/D2（协议相对 Referer 拒绝）/D5（string 位置无关）/G1（routegen 约定布局校验）+ Y1 文档修正（radix 包注释 + coverage-matrix 虚标改 ❌），待议项 F1/F10/TP 反查已补边界注释；check.sh 11 项全绿；剩余 O 批（Y6/F2/U3/F11）随 bench-check 评估 |
 | T2 HTTP 核心 | 未开始 | — | |
 | T3 横切 | ✅ 完成 | container singleflight 核对通过（历史竞态无重演）；AR5 挂档受控；坐实修复 6 项（panic 兜底被缓冲 writer 击穿 P1×2、trace 大响应状态码、event once 通配、config.Bool 数字、lang.Clone 竞态），exception 零测试已补 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T4 会话缓存 | ✅ 完成 | AR6 评估：触发条件已到，双 go-redis 连接确认，共享工厂建议待裁决；坐实修复 3 项（文件驱动同键并发写 ENOENT P1——实测 28/32 失败、File.Increment 重置 TTL、codec 缺 uint8/16），见 §三 T4 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
@@ -581,7 +590,7 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10
 | T7 视图模板 | ✅ 完成 | 架构核对通过（编译成 html/template 复用其转义、fail-fast 编译期报错、标签库注册期冲突检查、loadNamed 防路径穿越、extend 循环继承阻断）；坐实修复 2 项（volist 变量 offset/length 裸表达式渲染必炸、empty 不支持变量），见 §三 T7 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T8 校验 | ✅ 完成 | fail-fast 贯彻、token 常量时间对齐、CheckAll 配置错误冒泡核对通过；坐实修复 3 项（**[]any 规则静默吞 P2、uint 系判负 + boolean 语义破坏 P2**、场景拼错静默全字段 P3），见 §三 T8 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 | T9 工具链 | ✅ 完成 | scaffold 冒烟（API 同步性）、doccheck 弃用门禁、docapi 零误报、depcheck 双规则、console fail-fast、bench-check 双向检查全部核对通过；坐实修复 1 项（.DS_Store 进 embed P3），见 §三 T9 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
-| T10 收口 | 未开始 | — | |
+| T10 收口 | ✅ 完成 | examples 三例编译 + basic 实机冒烟 200；文档矛盾扫描坐实修复 2 项（工程档案 X2/X3 状态过期 P3、T5-T9 行为变更未进 Breaking Changes 小节 P3）；coverage-matrix 对照完成（❌ 11 项全带理由，唯一缺口「结构体 tag 轨道」未排期）；X1/X2/X3 已清账核实；**bench-check 本机实测 5 项热路径全部在阈值内——T1-T9 修复零热路径回归**；AR6 裁决继续挂档、O 批维持登记，见 §三 T10 | 已随审随修（2026-12-08），check.sh 11 项全绿 |
 
 ## 六、最终产出
 
