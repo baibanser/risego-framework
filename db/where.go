@@ -120,6 +120,11 @@ func parseWhere(logic string, field any, args ...any) (Expr, error) {
 	case func(*Cond):
 		c := &Cond{}
 		f(c)
+		if c.err != nil {
+			// 闭包内解析失败必须透传，否则条件被静默丢弃
+			//（丢一条租户/权限过滤等于丢掉整个隔离边界）。
+			return Expr{}, c.err
+		}
 		return Expr{Logic: logic, Kind: KindGroup, Group: c.exprs}, nil
 
 	case func(*Query):

@@ -340,10 +340,6 @@ func (q *Query) WhereColumn(a, op, b string) *Query {
 
 // WhereExists 添加 EXISTS 子查询条件。
 //
-// 回调拿到的是一个独立构造器，直接在其上链式设置（写时复制返回的新值需赋值回去）：
-//
-// WhereExists 添加 EXISTS 子查询条件。
-//
 // 回调拿到的是一个独立构造器，在返回值上链式设置（写时复制）：
 //
 //	q.WhereExists(func(sub *db.Query) *db.Query {
@@ -772,8 +768,13 @@ func (q *Query) renderWheres(exprs []Expr, start int) (string, []any, int) {
 			//   a XOR b  ≡  (a AND NOT b) OR (NOT a AND b)
 			// 对 NULL 的语义与 MySQL 一致（任一侧 NULL 结果为 NULL，
 			// WHERE 视为不匹配）。占位符按编号绑定，复用无需重排参数。
-			prev = "(( " + prev + " ) AND NOT ( " + s +
-				" )) OR (( NOT ( " + prev + " )) AND ( " + s + " ))"
+			// 展开式整体再包一层括号：顶层是裸露的 OR，
+			// 若不括起来，后续 AND 条件会因 AND 优先级高于 OR
+			// 只结合到第二个 OR 臂（a XOR b AND c 会变成
+			// (a XOR b) OR ((NOT a AND b) AND c)），
+			// 后续再接 XOR 时左结合重写也会拿到错误的前文边界。
+			prev = "(( ( " + prev + " ) AND NOT ( " + s +
+				" )) OR (( NOT ( " + prev + " )) AND ( " + s + " )))"
 			continue
 		}
 		prev = prev + " " + logic + " " + s

@@ -116,6 +116,16 @@ func TestSilentConditionDrop(t *testing.T) {
 			t.Fatal("WhereTime 未知规则应报错，而不是静默不过滤")
 		}
 	})
+
+	// X2 回归：Where(func(*Cond)) 直传闭包路径同样不能静默吞错。
+	t.Run("Where 闭包内解析失败 → 执行时报错", func(t *testing.T) {
+		q := db.Table(conn, "user").Where(func(g *db.Cond) {
+			g.Where("tenant_id", "bogus_op", 1)
+		})
+		if _, err := q.Select(); err == nil {
+			t.Fatal("Where 闭包内条件解析失败应报错，而不是静默丢条件")
+		}
+	})
 }
 
 // B2 回归：XOR 展开的布尔等价性与左结合。
@@ -136,6 +146,27 @@ func TestXorExpansion(t *testing.T) {
 		if !strings.Contains(sql, "AND NOT") || !strings.Contains(sql, "OR") {
 			t.Fatalf("未展开为布尔等价式: %s", sql)
 		}
+		// 左结合：(a XOR b) XOR c —— 第二次展开的前文必须是整体括住的
+		// 第一个展开式，而非其某个 OR 臂。
+		want := `SELECT * FROM "user" WHERE (( ( (( ( "a" = $1 ) AND NOT ( "b" = $2 )) OR (( NOT ( "a" = $1 )) AND ( "b" = $2 ))) ) AND NOT ( "c" = $3 )) OR (( NOT ( (( ( "a" = $1 ) AND NOT ( "b" = $2 )) OR (( NOT ( "a" = $1 )) AND ( "b" = $2 ))) )) AND ( "c" = $3 )))`
+		if sql != want {
+			t.Fatalf("三元素左结合展开错误：\n got: %s\nwant: %s", sql, want)
+		}
+	})
+
+	// X1 回归：XOR 展开式的顶层 OR 必须整体括住，
+	// 否则后续 AND 会因优先级只结合到第二个 OR 臂。
+	t.Run("XOR 展开式后接 AND（优先级保护）", func(t *testing.T) {
+		sql, args := db.Table(conn, "user").
+			Where("a", 1).WhereXor("b", 2).Where("c", 3).
+			ToSQL()
+		want := `SELECT * FROM "user" WHERE (( ( "a" = $1 ) AND NOT ( "b" = $2 )) OR (( NOT ( "a" = $1 )) AND ( "b" = $2 ))) AND "c" = $3`
+		if sql != want {
+			t.Fatalf("XOR 展开式未整体括住，AND 语义错误：\n got: %s\nwant: %s", sql, want)
+		}
+		if len(args) != 3 {
+			t.Fatalf("参数数量错误, got %v", args)
+		}
 	})
 
 	t.Run("分组内 XOR", func(t *testing.T) {
@@ -145,7 +176,7 @@ func TestXorExpansion(t *testing.T) {
 		if strings.Contains(strings.ToUpper(sql), " XOR ") {
 			t.Fatalf("分组内不应生成 XOR 关键字: %s", sql)
 		}
-		if !strings.HasPrefix(sql, `SELECT * FROM "user" WHERE (((`) {
+		if !strings.HasPrefix(sql, `SELECT * FROM "user" WHERE ((( ( "a"`) {
 			t.Fatalf("分组括号丢失: %s", sql)
 		}
 	})
