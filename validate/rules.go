@@ -183,6 +183,8 @@ func ruleInteger(v any, _ []string, _ map[string]any) bool {
 	switch x := v.(type) {
 	case int, int8, int16, int32, int64:
 		return true
+	case uint, uint8, uint16, uint32, uint64:
+		return true
 	case float64:
 		return x == float64(int64(x))
 	case string:
@@ -198,6 +200,8 @@ func ruleFloat(v any, _ []string, _ map[string]any) bool {
 		return true
 	case int, int8, int16, int32, int64:
 		return true
+	case uint, uint8, uint16, uint32, uint64:
+		return true
 	case string:
 		_, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
 		return err == nil
@@ -205,12 +209,18 @@ func ruleFloat(v any, _ []string, _ map[string]any) bool {
 	return false
 }
 
+// ruleBoolean 与 TP 一致只接受 true/false/0/1（'0'/'1'）。
+// 任意非 0/1 整数（如 42）不是布尔值。
 func ruleBoolean(v any, _ []string, _ map[string]any) bool {
 	switch x := v.(type) {
 	case bool:
 		return true
-	case int, int64:
-		return true
+	case int:
+		return x == 0 || x == 1
+	case int64:
+		return x == 0 || x == 1
+	case uint64:
+		return x == 0 || x == 1
 	case string:
 		switch strings.ToLower(x) {
 		case "0", "1", "true", "false":
@@ -438,6 +448,16 @@ func toFloat(v any) (float64, bool) {
 		return float64(x), true
 	case int32:
 		return float64(x), true
+	case uint:
+		return float64(x), true
+	case uint8:
+		return float64(x), true
+	case uint16:
+		return float64(x), true
+	case uint32:
+		return float64(x), true
+	case uint64:
+		return float64(x), true
 	case json.Number:
 		f, err := x.Float64()
 		return f, err == nil
@@ -576,7 +596,8 @@ func parseTimeString(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// parseAnyTime 把任意值转成时间（数字按 Unix 秒解释）。
+// parseAnyTime 把任意值转成时间（数字按 Unix 秒解释；JSON 解码出的
+// 时间戳是 float64，同样支持）。
 func parseAnyTime(v any) (time.Time, bool) {
 	switch x := v.(type) {
 	case time.Time:
@@ -586,6 +607,10 @@ func parseAnyTime(v any) (time.Time, bool) {
 	case int64:
 		return time.Unix(x, 0), true
 	case int:
+		return time.Unix(int64(x), 0), true
+	case uint64:
+		return time.Unix(int64(x), 0), true
+	case float64:
 		return time.Unix(int64(x), 0), true
 	}
 	return time.Time{}, false

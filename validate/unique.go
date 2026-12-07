@@ -143,6 +143,11 @@ func (v *Validator) checkToken(field string, value any) error {
 //	unique:user,email,3,id          同上，显式指定排除字段
 //
 // 与 TP 的差异：TP 未指定 field 时用当前字段名，这里保持一致。
+//
+// 已知边界（与 TP 相同）：这是「检查-写入」两步，并发下存在竞态窗口——
+// 规则通过只代表查询那一刻没有重复。强一致场景必须在表上建唯一索引
+// 兜底（写入被 DB 拒绝时把唯一冲突转成友好提示），本规则适合做前置
+// 体验层校验，不适合作为唯一性的最终防线。
 func (v *Validator) checkUnique(field string, value any, args []string, data map[string]any) error {
 	if len(args) == 0 || args[0] == "" {
 		return fmt.Errorf("validate: unique 规则需要表名（unique:table,field）")

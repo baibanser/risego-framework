@@ -88,8 +88,14 @@ type ValidationError struct {
 func (e *ValidationError) Error() string { return e.Message }
 
 // Check 按规则校验数据，返回第一条错误（与 TP 行为一致）。
+//
+// 规则配置本身有问题（类型无法解析、场景未注册）时同样返回错误——
+// 「校验被悄悄跳过」比直接报错危险得多。
 func (v *Validator) Check(data map[string]any, scene ...string) error {
-	fields := v.fields(scene...)
+	fields, serr := v.fields(scene...)
+	if serr != nil {
+		return serr
+	}
 
 	for _, field := range fields {
 		raw, ok := v.rules[field]
@@ -97,12 +103,21 @@ func (v *Validator) Check(data map[string]any, scene ...string) error {
 			continue
 		}
 
+		items, rerr := toRuleList(raw)
+		if rerr != nil {
+			return &ValidationError{
+				Field:   field,
+				Rule:    "rules",
+				Message: rerr.Error(),
+			}
+		}
+
 		value, exists := data[field]
 		if !exists {
 			value = nil
 		}
 
-		for _, item := range toRuleList(raw) {
+		for _, item := range items {
 			name, args := splitRule(item)
 
 			// 非 require 的规则在值为空时跳过（与 TP 一致）。
@@ -149,16 +164,39 @@ func (v *Validator) Check(data map[string]any, scene ...string) error {
 }
 
 // CheckAll 校验并返回全部错误（批量场景用）。
+//
+// 与 Check 相同：规则配置问题（类型无法解析、场景未注册）也会作为
+// 一条错误返回，不会被静默吞掉。
 func (v *Validator) CheckAll(data map[string]any, scene ...string) []*ValidationError {
+	fields, serr := v.fields(scene...)
+	if serr != nil {
+		return []*ValidationError{{
+			Field:   "",
+			Rule:    "scene",
+			Message: serr.Error(),
+		}}
+	}
+
 	var out []*ValidationError
-	for _, field := range v.fields(scene...) {
+	for _, field := range fields {
 		raw, ok := v.rules[field]
 		if !ok {
 			continue
 		}
+
+		items, rerr := toRuleList(raw)
+		if rerr != nil {
+			out = append(out, &ValidationError{
+				Field:   field,
+				Rule:    "rules",
+				Message: rerr.Error(),
+			})
+			continue
+		}
+
 		value := data[field]
 
-		for _, item := range toRuleList(raw) {
+		for _, item := range items {
 			name, args := splitRule(item)
 			if !keepsEmptyValue(name) && isEmpty(value) {
 				continue
@@ -220,11 +258,16 @@ func keepsEmptyValue(rule string) bool {
 	return false
 }
 
-func (v *Validator) fields(scene ...string) []string {
+// fields 取出待校验的字段列表。
+//
+// 指定场景但场景未注册时返回错误——场景名拼错时静默回落「全字段」
+// 会让本不该参与本次校验的字段混进来，属于配置错误，必须大声报出。
+func (v *Validator) fields(scene ...string) ([]string, error) {
 	if len(scene) > 0 {
 		if fields, ok := v.scenes[scene[0]]; ok {
-			return fields
+			return fields, nil
 		}
+		return nil, fmt.Errorf("validate: 场景 %q 未注册（Scene() 未定义该场景）", scene[0])
 	}
 
 	out := make([]string, 0, len(v.rules))
@@ -233,7 +276,7 @@ func (v *Validator) fields(scene ...string) []string {
 	}
 	// 保持稳定顺序，便于错误可复现
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 func (v *Validator) message(field, rule string, args []string) string {
@@ -269,7 +312,11 @@ func expand(msg, field string, args []string) string {
 }
 
 // toRuleList 把规则值统一成字符串列表。
-func toRuleList(raw any) []string {
+//
+// 支持 string（竖线分隔）、[]string 与 []any（元素须为 string，JSON
+// 配置加载的规则就是 []any）。其他类型返回错误而不是静默忽略——
+// 「规则被悄悄丢掉」等于该字段完全没有校验。
+func toRuleList(raw any) ([]string, error) {
 	switch x := raw.(type) {
 	case string:
 		var out []string
@@ -278,11 +325,23 @@ func toRuleList(raw any) []string {
 				out = append(out, part)
 			}
 		}
-		return out
+		return out, nil
 	case []string:
-		return x
+		return x, nil
+	case []any:
+		out := make([]string, 0, len(x))
+		for i, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("validate: 规则列表第 %d 项是 %T，应为字符串", i+1, item)
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	case nil:
+		return nil, fmt.Errorf("validate: 规则为空（nil），该字段不会得到任何校验")
 	}
-	return nil
+	return nil, fmt.Errorf("validate: 规则类型 %T 无法解析，请使用字符串或切片形式", raw)
 }
 
 // splitRule 拆出规则名与参数，只在第一个冒号处切分，

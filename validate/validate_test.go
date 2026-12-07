@@ -195,3 +195,73 @@ func TestUnknownRule(t *testing.T) {
 		t.Fatalf("未知规则应报错: %v", err)
 	}
 }
+
+// ── T8 回归：规则配置错误必须显式报错，不静默吞 ─────────────────────
+
+// TYPE-1 回归：[]any 形式的规则（JSON 配置加载的常见类型）此前被
+// 静默吞掉——整个字段的校验失效且无任何提示。
+func TestRuleTypeAnySupported(t *testing.T) {
+	v := validate.New(map[string]any{"name": []any{"require", "max:25"}})
+
+	// 空值命中 require
+	if err := v.Check(map[string]any{"name": ""}); err == nil {
+		t.Fatal("[]any 规则应正常生效（require 应判负）")
+	}
+
+	// 合法值通过
+	if err := v.Check(map[string]any{"name": "张三"}); err != nil {
+		t.Fatalf("[]any 规则合法值应通过: %v", err)
+	}
+
+	// []any 里混入非 string 项：显式报错
+	v2 := validate.New(map[string]any{"age": []any{"require", 25}})
+	if err := v2.Check(map[string]any{"age": 30}); err == nil || !strings.Contains(err.Error(), "应为字符串") {
+		t.Fatalf("[]any 混入非字符串应报错: %v", err)
+	}
+
+	// 完全不支持的类型：显式报错
+	v3 := validate.New(map[string]any{"age": 123})
+	if err := v3.Check(map[string]any{"age": 30}); err == nil || !strings.Contains(err.Error(), "无法解析") {
+		t.Fatalf("不支持类型应报错: %v", err)
+	}
+}
+
+// UINT-1 回归：uint 系来源（cache 解码产物）此前过 integer 判负、
+// boolean 对任意整数放行（42 也算布尔）。
+func TestUintSourcesAndBooleanStrictness(t *testing.T) {
+	v := validate.New(map[string]any{"age": "require|integer"})
+	if err := v.Check(map[string]any{"age": uint64(42)}); err != nil {
+		t.Fatalf("uint64 合法整数应通过: %v", err)
+	}
+
+	v2 := validate.New(map[string]any{"flag": "boolean"})
+	if err := v2.Check(map[string]any{"flag": 42}); err == nil {
+		t.Fatal("boolean 规则对 42 应判负（TP 语义只收 0/1/true/false）")
+	}
+	if err := v2.Check(map[string]any{"flag": 1}); err != nil {
+		t.Fatalf("boolean 规则对 1 应通过: %v", err)
+	}
+	if err := v2.Check(map[string]any{"flag": "true"}); err != nil {
+		t.Fatalf("boolean 规则对 \"true\" 应通过: %v", err)
+	}
+}
+
+// SCENE-1 回归：场景名拼错此前静默回落全字段校验。
+func TestUnknownSceneFailsFast(t *testing.T) {
+	v := validate.New(map[string]any{"name": "require"}).Scene("create", "name")
+
+	err := v.Check(map[string]any{}, "creat")
+	if err == nil || !strings.Contains(err.Error(), "未注册") {
+		t.Fatalf("未注册场景应显式报错: %v", err)
+	}
+
+	errs := v.CheckAll(map[string]any{}, "creat")
+	if len(errs) != 1 || !strings.Contains(errs[0].Message, "未注册") {
+		t.Fatalf("CheckAll 未注册场景应返回一条配置错误: %#v", errs)
+	}
+
+	// 正常场景不受影响
+	if err := v.Check(map[string]any{"name": ""}, "create"); err == nil {
+		t.Fatal("已注册场景应正常校验")
+	}
+}
