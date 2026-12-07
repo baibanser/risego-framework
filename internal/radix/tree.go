@@ -83,6 +83,15 @@ func (t *Tree) walk(n *node, path string, vars *map[string]string) (*node, bool)
 	seg, rest := nextSeg(path)
 
 	if seg == "" {
+		// seg=="" 有两种来源，必须区分：
+		//   rest==""  路径真正消费完（含 "/user/" 这类尾斜杠），维持容忍匹配；
+		//   rest!=""  路径中段有空段（"//user"、"/user//list"），按未命中处理。
+		// 旧实现把两种情况都当「路径结束」，导致 //user 错误命中 /
+		// 的 handler、/user//list 执行 /user 的 handler（错路由），
+		// Allowed 也跟着误报 405。
+		if rest != "" {
+			return nil, false
+		}
 		// 路径已消费完，且当前节点注册过 handler 才算命中
 		return n, len(n.handlers) > 0
 	}

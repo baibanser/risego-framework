@@ -53,7 +53,15 @@ func (g *Group) Any(path string, h Handler) *Route { return g.add("*", path, h) 
 
 // Group 在分组内再嵌套一层分组，中间件会叠加。
 func (g *Group) Group(prefix string, fn func(*Group)) *Group {
-	child := &Group{app: g.app, prefix: g.prefix + strings.TrimRight(prefix, "/"), mw: g.mw}
+	// 中间件切片必须值拷贝：直接复用 g.mw 会与父分组共享底层数组，
+	// 当父 slice 有富余容量时（append 增长策略所致），子分组 Use 写入的
+	// 槽位会被父分组后续 Use 覆盖——表现为子路由的中间件被静默顶掉，
+	// 最坏情形是子分组加的鉴权中间件丢失（路由裸奔）。
+	child := &Group{
+		app:    g.app,
+		prefix: g.prefix + strings.TrimRight(prefix, "/"),
+		mw:     append([]Middleware(nil), g.mw...),
+	}
 	if fn != nil {
 		fn(child)
 	}

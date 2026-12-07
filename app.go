@@ -405,6 +405,15 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 先剥离伪静态后缀再匹配：/index/user/read.html 与 /index/user/read 等价。
 	// 这一步必须在路由查找之前，否则带后缀的 URL 永远匹配不到。
 	reqPath := a.normalizeRequestPath(r.URL.Path)
+	// 中段空段路径（"//user"、"/user//list"）整体拒绝：
+	// 空段会绕过 deny_module_list 的首段判定、让内核错路由，而多模块
+	// 解析的 splitPath 又会折叠空段把它救回来——三层各自为政必出漏洞，
+	// 唯一安全的做法是在入口统一拒绝。单个尾斜杠（"/user/"）不受影响。
+	if strings.Contains(reqPath, "//") {
+		c.SetRouteVars(nil)
+		a.errs.Render(c, Abort(http.StatusNotFound, "route not found: "+c.URL.Path))
+		return
+	}
 	// 路由别名在匹配前解析：别名对默认路由与域名路由都生效。
 	reqPath = a.resolveAlias(reqPath)
 
@@ -1138,6 +1147,13 @@ func (a *App) resolveAlias(path string) string {
 // 逐段比对，不再对每条别名做字符串切分（P2 红线）。
 // 同桶内按注册顺序匹配——比旧实现的 map 随机遍历多了一层确定性。
 func (a *App) matchAlias(path string) (string, bool) {
+	// 中段空段路径（"//a/5"）不参与别名匹配：splitAliasSegs 的 Trim 会把
+	// 空段折叠掉，让别名比路由内核更宽容——同一条路径两层语义不一致。
+	// 与 radix 内核保持同一条规则：中段有空段一律按未命中处理。
+	if strings.Contains(path, "//") {
+		return path, false
+	}
+
 	// 精确匹配快速路径（也是无参数别名的常规路径）
 	if target, ok := a.alias[path]; ok {
 		return target, true
