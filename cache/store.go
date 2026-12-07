@@ -259,14 +259,34 @@ func (f *File) Set(_ context.Context, key string, value any, ttl time.Duration) 
 	if err != nil {
 		return err
 	}
+	return f.writeEntry(key, raw)
+}
 
-	// 先写临时文件再原子重命名，避免读到半个文件
-	// 0600：缓存内容可能含业务敏感数据，同机其他用户不应可读
-	tmp := f.path(key) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+// writeEntry 原子写缓存文件。
+//
+// 唯一临时文件而不是固定 path+".tmp"：同一键的并发 Set 会交错使用
+// 同一个 tmp 路径——A rename 把 B 的内容移走，B rename 时 ENOENT
+// 直接报错（与 session.File 同源，实测 32 路并发 28 路失败）。
+// CreateTemp 每次独立文件，rename 原子性恢复。
+// 0600：缓存内容可能含业务敏感数据，同机其他用户不应可读。
+func (f *File) writeEntry(key string, raw []byte) error {
+	tmp, err := os.CreateTemp(f.dir, "*.cache-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, f.path(key))
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // rename 成功后是无害 no-op
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, f.path(key))
 }
 
 // Has 判断键是否存在。
@@ -303,20 +323,39 @@ func (f *File) Clear(_ context.Context) error {
 }
 
 // Increment 自增。多进程同时自增不保证原子（文件驱动没有跨进程锁）。
+//
+// TTL 语义与 Memory.Increment 一致：保留原条目的过期时间——带过期
+// 的计数器自增一次就变成永生键，是「限流窗口永远不复位」的典型事故
+// （审查 T4-CF-1）。不存在或已过期的键视为新计数器（无 TTL）。
 func (f *File) Increment(ctx context.Context, key string, delta int64) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	var cur int64
-	if v, ok, err := f.Get(ctx, key); err == nil && ok {
-		cur = toInt64(v)
+	var prevExpire int64
+	if raw, err := os.ReadFile(f.path(key)); err == nil {
+		var e fileEntry
+		if json.Unmarshal(raw, &e) == nil && e.Key == key {
+			if e.Expire == 0 || time.Now().UnixNano() <= e.Expire {
+				if v, err := decode(e.Tag, e.Data); err == nil {
+					cur = toInt64(v)
+				}
+				prevExpire = e.Expire
+			}
+		}
 	}
 
 	cur += delta
-	if err := f.Set(ctx, key, cur, 0); err != nil {
+	tag, data, err := encode(cur)
+	if err != nil {
 		return 0, err
 	}
-	return cur, nil
+	e := fileEntry{Key: key, Tag: tag, Data: data, Expire: prevExpire}
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return 0, err
+	}
+	return cur, f.writeEntry(key, raw)
 }
 
 // Close 释放资源（文件驱动无需处理）。

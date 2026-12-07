@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -254,5 +255,38 @@ func TestMemoryMaxEntriesEviction(t *testing.T) {
 	// 条目数不得突破上限
 	if n := store.LenForTest(); n > 5 {
 		t.Fatalf("条目数应 ≤ 5，实际 %d", n)
+	}
+}
+
+// ── T4 回归（审查 S-13）──────────────────────────────────────────────
+
+// S-13 回归：同一会话 ID 并发 Write 不得报错——唯一临时文件使
+// rename 的原子性不依赖共享路径（前端并发 AJAX 是常态）。
+func TestSessionFileConcurrentWrite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short 模式跳过")
+	}
+	st, err := session.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	id := "0123456789abcdef0123456789abcdef"
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			if err := st.Write(ctx, id, map[string]any{"n": n}, time.Minute); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("并发 Write 报错: %v", err)
 	}
 }

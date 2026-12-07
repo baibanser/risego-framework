@@ -143,12 +143,25 @@ func (f *File) Write(_ context.Context, id string, data map[string]any, ttl time
 		return err
 	}
 
-	tmp := path + ".tmp"
-	// 0600：会话内容含登录态（uid 等），同机其他用户不应可读
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	// 唯一临时文件而不是固定 path+".tmp"：同一会话 ID 的并发提交
+	// （前端并发 AJAX 的常态）会交错使用同一个 tmp 路径——A 刚写完、
+	// B 覆盖、A rename 把 B 的内容移走、B rename 时 ENOENT 直接报错
+	// （实测 32 路并发 28 路失败）。CreateTemp 每次拿到独立文件，
+	// rename 原子性恢复，输赢由文件系统裁决（last-write-wins）。
+	tmp, err := os.CreateTemp(f.dir, id+".sess-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // rename 成功后是无害 no-op
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 // Destroy 删除会话。

@@ -95,6 +95,16 @@
   0 读成 default true。现数字按 C 惯例（非 0 为真）解释。
 - **lang.Clone 与原实例并发读写竞态（P2）**：Clone 共享 packs 但
   各持一把锁。现共享同一把 RWMutex，克隆实例上 Set 也是安全的。
+- **文件驱动的同键并发写入竞态（P1）**：session.File 与 cache.File
+  的原子写都用固定 `path+".tmp"` 临时文件——同一会话/缓存键的并发
+  写入交错使用同一 tmp 路径，实测 32 路并发 28 路报 ENOENT（前端
+  并发 AJAX 是常态）。现改用 os.CreateTemp 唯一临时文件，rename
+  原子性不再依赖共享路径。
+- **cache.File.Increment 重置 TTL（P2）**：自增把带过期时间的计数器
+  写成永不过期——「限流窗口永远不复位」事故（Memory.Increment 是
+  保留语义，三驱动不一致）。现保留原条目的过期时间。
+- **cache 编码缺 uint8/uint16 分支（P2）**：这两个类型走 JSON 退化
+  为 float64，类型断言静默失败。现按整数精确保留。
 
 ## [0.4.0] - 2026-12-08
 

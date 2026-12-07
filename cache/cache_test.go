@@ -2,6 +2,10 @@ package cache_test
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -192,5 +196,116 @@ func TestRemember(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("命中缓存后不应再执行回调，实际 %d 次", calls)
+	}
+}
+
+// ── T4 回归（审查 CF-1/K-2/S-13 同源）────────────────────────────────
+
+// CF-1 回归：File.Increment 保留原 TTL——带过期时间的计数器自增后
+// 不得变成永生键（限流窗口必须照常复位，与 Memory.Increment 一致）。
+func TestFileIncrementKeepsTTL(t *testing.T) {
+	dir := t.TempDir()
+	st, err := cache.NewFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := st.Set(ctx, "rl", int64(1), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := st.Increment(ctx, "rl", 1); err != nil || n != 2 {
+		t.Fatalf("Increment = %d, %v（期望 2, nil）", n, err)
+	}
+
+	// 过期时间必须仍在未来（被保留），而不是重置为永不过期
+	v, ok, err := st.Get(ctx, "rl")
+	if err != nil || !ok {
+		t.Fatalf("键应存在: %v %v", ok, err)
+	}
+	_ = v
+	raw, err := os.ReadFile(filepath.Join(dir, entryFile(t, dir, "rl")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e struct {
+		Expire int64 `json:"e"`
+	}
+	if err := json.Unmarshal(raw, &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.Expire <= time.Now().UnixNano() {
+		t.Fatalf("Increment 后 TTL 应被保留（仍在未来），实际 expire=%d", e.Expire)
+	}
+}
+
+// entryFile 找到 key 对应的缓存文件名（哈希路径，测试里直接扫目录）。
+func entryFile(t *testing.T, dir, key string) string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, en := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, en.Name()))
+		if err != nil {
+			continue
+		}
+		var e struct {
+			Key string `json:"k"`
+		}
+		if json.Unmarshal(raw, &e) == nil && e.Key == key {
+			return en.Name()
+		}
+	}
+	t.Fatalf("未找到键 %s 的缓存文件", key)
+	return ""
+}
+
+// K-2 回归：uint8/uint16 编码分支补齐——往返必须保持整数类型，
+// 不得走 JSON 退化为 float64。
+func TestUint8Uint16Roundtrip(t *testing.T) {
+	ctx := context.Background()
+	for _, st := range []cache.Store{cache.NewMemory()} {
+		var u8 uint8 = 42
+		var u16 uint16 = 65535
+		if err := st.Set(ctx, "u8", u8, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Set(ctx, "u16", u16, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if v, _, _ := st.Get(ctx, "u8"); v != int64(42) {
+			t.Fatalf("uint8 往返应为 int64(42)，实际 %v (%T)", v, v)
+		}
+		if v, _, _ := st.Get(ctx, "u16"); v != int64(65535) {
+			t.Fatalf("uint16 往返应为 int64(65535)，实际 %v (%T)", v, v)
+		}
+	}
+}
+
+// S-13 同源回归：同一缓存键并发 Set 不得报错。
+func TestFileConcurrentSetSameKey(t *testing.T) {
+	st, err := cache.NewFile(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			if err := st.Set(ctx, "hot", n, time.Minute); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("并发 Set 报错: %v", err)
 	}
 }

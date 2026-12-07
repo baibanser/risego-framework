@@ -97,7 +97,11 @@ func (s *Session) AllFlash() map[string]any {
 
 // Reflash 把已有的一次性消息保留到下一次请求（表单校验失败后回显）。
 //
-// 典型用法：校验失败时重新 Redirect 回表单页，提示语需要再显示一次。
+// 与 Laravel 的差异：本实现里 flash 数据留在 session 内直到被
+// GetFlash/AllFlash 读走——「保留」是默认行为，所以 Reflash 只负责
+// 标记 dirty 确保落盘。已被 GetFlash 读走的消息这里无法恢复
+// （数据已删），需要回显请在读之前留副本，或用 HasFlash 判断后
+// 不再调用 GetFlash。
 func (s *Session) Reflash() {
 	if _, ok := s.data[flashKey]; ok {
 		s.dirty = true

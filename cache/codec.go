@@ -48,6 +48,10 @@ func encode(v any) (string, []byte, error) {
 		return tInt, strconv.AppendInt(nil, x, 10), nil
 	case uint:
 		return tUint, strconv.AppendUint(nil, uint64(x), 10), nil
+	case uint8:
+		return tInt, strconv.AppendInt(nil, int64(x), 10), nil
+	case uint16:
+		return tInt, strconv.AppendInt(nil, int64(x), 10), nil
 	case uint32:
 		return tUint, strconv.AppendUint(nil, uint64(x), 10), nil
 	case uint64:
