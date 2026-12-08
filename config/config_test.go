@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -186,5 +187,137 @@ func TestBoolNumericValues(t *testing.T) {
 	}
 	if c.Bool("db.debug", true) {
 		t.Fatal("float64(0) 应为 false（不得吃默认值）")
+	}
+}
+
+// ── CT2 回归：Get 出口快照 + Set/Merge 入站防别名 ─────────────────────
+
+// Get 命中子树返回深拷贝：调用方无锁改动不得污染配置树。
+func TestGetSubtreeReturnsSnapshot(t *testing.T) {
+	c := config.New()
+	c.Merge(map[string]any{
+		"database": map[string]any{
+			"host": "127.0.0.1",
+			"pool": map[string]any{"max": 20},
+		},
+	})
+
+	sub, ok := c.Get("database")
+	if !ok {
+		t.Fatal("应命中 database 子树")
+	}
+	m := sub.(map[string]any)
+	m["host"] = "hacked"
+	m["pool"].(map[string]any)["max"] = 0
+
+	if got := c.String("database.host"); got != "127.0.0.1" {
+		t.Fatalf("修改返回的子树不应穿透，got %q", got)
+	}
+	if got := c.Int("database.pool.max"); got != 20 {
+		t.Fatalf("嵌套层修改不应穿透，got %d", got)
+	}
+}
+
+// 含 map 的切片同样返回副本。
+func TestGetListReturnsSnapshot(t *testing.T) {
+	c := config.New()
+	c.Merge(map[string]any{
+		"servers": []any{
+			map[string]any{"host": "a", "port": 1},
+			map[string]any{"host": "b", "port": 2},
+		},
+	})
+
+	sub, ok := c.Get("servers")
+	if !ok {
+		t.Fatal("应命中 servers")
+	}
+	list := sub.([]any)
+	list[0].(map[string]any)["host"] = "hacked"
+
+	got, _ := c.Get("servers")
+	if got.([]any)[0].(map[string]any)["host"] != "a" {
+		t.Fatal("切片内嵌 map 的修改不应穿透")
+	}
+}
+
+// Set 写入的容器被拷贝：调用方保留引用再改不影响配置树。
+func TestSetClonesInput(t *testing.T) {
+	c := config.New()
+	input := map[string]any{"host": "127.0.0.1", "pool": map[string]any{"max": 5}}
+	c.Set("database", input)
+
+	input["host"] = "hacked"
+	input["pool"].(map[string]any)["max"] = 0
+
+	if got := c.String("database.host"); got != "127.0.0.1" {
+		t.Fatalf("Set 后改调用方 map 不应穿透，got %q", got)
+	}
+	if got := c.Int("database.pool.max"); got != 5 {
+		t.Fatalf("Set 后改嵌套 map 不应穿透，got %d", got)
+	}
+}
+
+// Merge 传入含切片的结构同样拷贝（切片不做 map 递归，走 cloneValue）。
+func TestMergeClonesSliceInput(t *testing.T) {
+	c := config.New()
+	input := map[string]any{
+		"servers": []any{map[string]any{"host": "a"}},
+	}
+	c.Merge(input)
+
+	input["servers"].([]any)[0].(map[string]any)["host"] = "hacked"
+
+	got, _ := c.Get("servers")
+	if got.([]any)[0].(map[string]any)["host"] != "a" {
+		t.Fatal("Merge 后改调用方切片不应穿透")
+	}
+}
+
+// Unmarshal 绑定的结构体与配置树隔离（Get 快照保证）。
+func TestUnmarshalIsolatedFromTree(t *testing.T) {
+	c := config.New()
+	c.Merge(map[string]any{
+		"database": map[string]any{"host": "10.0.0.1", "port": 5433},
+	})
+
+	var cfg dbConfig
+	if err := c.Unmarshal("database", &cfg); err != nil {
+		t.Fatal(err)
+	}
+	// 直接拿子树引用改（模拟调用方越权），Unmarshal 结果不得随之漂移
+	sub, _ := c.Get("database")
+	sub.(map[string]any)["host"] = "hacked"
+	if cfg.Host != "10.0.0.1" {
+		t.Fatalf("Unmarshal 结果应隔离于后续树变动，got %q", cfg.Host)
+	}
+}
+
+// 并发读写不得出现数据竞争（go test -race 验证；Get 出口快照是前提）。
+func TestConcurrentReadWrite(t *testing.T) {
+	c := config.New()
+	c.Merge(map[string]any{
+		"app": map[string]any{"name": "risego", "tags": []any{"a", "b"}},
+	})
+
+	done := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		go func(i int) {
+			defer func() { done <- struct{}{} }()
+			for j := 0; j < 500; j++ {
+				if i%2 == 0 {
+					_, _ = c.Get("app")
+					_ = c.String("app.name")
+					sub, _ := c.Get("app.tags")
+					_ = sub.([]any)
+				} else {
+					c.Set("app.name", fmt.Sprintf("v%d", j))
+					c.Merge(map[string]any{"app": map[string]any{"seq": j}})
+				}
+			}
+		}(i)
+	}
+	for i := 0; i < 8; i++ {
+		<-done
 	}
 }

@@ -92,6 +92,9 @@ func (c *Config) LoadFile(path string) error {
 }
 
 // Merge 合并一个配置片段（后写覆盖先写）。
+//
+// 传入的 map 与切片结构会被拷贝后入树，调用方保留引用再修改不会
+// 穿透到配置树（审查 CT2 的入站方向）。
 func (c *Config) Merge(m map[string]any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -99,6 +102,9 @@ func (c *Config) Merge(m map[string]any) {
 }
 
 // Set 按点路径写入单个值。
+//
+// 写入的 map[string]any 与 []any 会被深拷贝——调用方保留引用再修改
+// 不会穿透到配置树（审查 CT2 的入站方向）。
 func (c *Config) Set(path string, v any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -107,7 +113,7 @@ func (c *Config) Set(path string, v any) {
 	cur := c.tree
 	for i, p := range parts {
 		if i == len(parts)-1 {
-			cur[p] = v
+			cur[p] = cloneValue(v)
 			return
 		}
 		next, ok := cur[p].(map[string]any)
@@ -120,6 +126,11 @@ func (c *Config) Set(path string, v any) {
 }
 
 // Get 按点路径读取。缺失返回 (nil, false)。
+//
+// 命中子树（map 或含 map 的切片）时返回深拷贝——调用方拿到的是快照而
+// 不是内部树的引用，无锁改动不会污染配置（审查 CT2）。这也是热更新的
+// 安全前提：读取方持有的旧快照不会在重载/写入时被原地改写。标量值零
+// 拷贝直传，String/Int/Bool 等包装读取不受影响。
 func (c *Config) Get(path string) (any, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -135,7 +146,7 @@ func (c *Config) Get(path string) (any, bool) {
 			return nil, false
 		}
 	}
-	return cur, true
+	return cloneValue(cur), true
 }
 
 // String 读取字符串，缺失时返回默认值。
@@ -333,8 +344,34 @@ func merge(dst, src map[string]any) {
 			dst[k] = cp
 			continue
 		}
-		dst[k] = v
+		// 切片不做 map 递归，直接拷贝顶层——防止调用方保留切片引用
+		// （如 []any{map[string]any{...}}）穿透到配置树
+		dst[k] = cloneValue(v)
 	}
+}
+
+// cloneValue 深拷贝配置值中的 map[string]any 与 []any（递归），解除
+// 与配置树的引用别名；其余类型按值直传。
+//
+// yaml/json 解析产物只会是这两种容器，覆盖了配置树的实际形态；调用方
+// 经 Set/Merge 塞进来的自定义切片类型（如 []string）按引用保留——
+// 文档约定：写入后不要保留对容器内容的引用。
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		cp := make(map[string]any, len(x))
+		for k, vv := range x {
+			cp[k] = cloneValue(vv)
+		}
+		return cp
+	case []any:
+		cp := make([]any, len(x))
+		for i, vv := range x {
+			cp[i] = cloneValue(vv)
+		}
+		return cp
+	}
+	return v
 }
 
 // ── 默认实例（对应 ThinkPHP 的 Config 门面）────────────────────────────
