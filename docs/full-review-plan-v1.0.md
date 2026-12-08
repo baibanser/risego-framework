@@ -355,7 +355,7 @@ container(291)/config(425)/event(259)/lang(359)/log(267)/trace(546)/exception(12
 ### 登记不改（O/待议）
 - CT1：container 运行期重绑定陈旧实例竞态——启动期约定，补注释
 - E2：event 通配与精确监听器分组执行，优先级跨组失效——登记
-- CT2：config.Get 返回内部 map 引用，调用方可无锁改树——登记
+- CT2：config.Get 返回内部 map 引用，调用方可无锁改树——已修（Get 出口深拷贝快照 + Set/Merge 入站防别名，config 热更新前置解除，见 CHANGELOG Unreleased）
 - L2：lang replaceVars ":name" 裸子串替换前缀包含误伤——补注释规避
 - log JSON 重复 kv 覆盖、无旧文件轮转清理——O 登记
 - X1：exception 包零测试 → 已补 render_test.go 6 用例
